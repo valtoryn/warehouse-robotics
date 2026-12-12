@@ -3,4 +3,4 @@
 # Pinned so a new upstream release cannot change CI results unannounced;
 # bump deliberately (Dependabot opens the PRs).
 -r requirements.txt
-ruff==0.16.9
+ruff==0.17.6
