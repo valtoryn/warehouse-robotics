@@ -9,7 +9,6 @@ A valid credential without the route's scope gets 403, not 401.
 from __future__ import annotations
 
 import json
-import sys
 import tempfile
 import threading
 import unittest
@@ -18,10 +17,8 @@ import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src" / "valtoryn_facility"))
-sys.path.insert(0, str(ROOT / "tools"))
 
-from run_fleet_sim import build_fleet  # noqa: E402
+from valtoryn_tooling.run_fleet_sim import build_fleet  # noqa: E402
 from valtoryn_facility.api import (  # noqa: E402
     API_PREFIX,
     Credential,

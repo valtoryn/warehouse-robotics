@@ -36,7 +36,13 @@ class NoPathHacksTests(unittest.TestCase):
                     continue  # this file names the pattern it forbids
                 if "sys.path.insert" in path.read_text(encoding="utf-8"):
                     offenders.append(path.relative_to(ROOT).as_posix())
-        self.assertEqual(offenders, [])
+        self.assertEqual(
+            offenders,
+            [],
+            "sys.path.insert found; import by package name instead, e.g. "
+            "`from valtoryn_tooling.run_fleet_sim import build_fleet` and "
+            "`from valtoryn_facility.api import ...` (pip install -e as in CONTRIBUTING.md)",
+        )
 
     def test_both_directories_are_packages(self):
         self.assertTrue((ROOT / "tools" / "__init__.py").is_file())
