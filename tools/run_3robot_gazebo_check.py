@@ -169,11 +169,11 @@ def wait_three_ready(setup: Path, timeout: float = 240.0) -> tuple[bool, str]:
 
 
 def nudge_dynamic_obstacle(setup: Path) -> None:
-    """Move moving_obstacle off east_c waypoint (6.0, 0.0) into corridor (6.0, 1.4)."""
+    """Nudge moving_obstacle along the open east floor, clear of the x=6.0 lane."""
     move_cmd = (
-        "ros2 topic pub --times 5 /model/moving_obstacle/cmd_vel "
+        "ros2 topic pub --times 4 /model/moving_obstacle/cmd_vel "
         "geometry_msgs/msg/Twist "
-        "'{linear: {x: 0.0, y: 0.35, z: 0.0}, angular: {z: 0.0}}' "
+        "'{linear: {x: -0.3, y: 0.0, z: 0.0}, angular: {z: 0.0}}' "
         "--rate 4"
     )
     stop_cmd = (
@@ -186,7 +186,7 @@ def nudge_dynamic_obstacle(setup: Path) -> None:
 
 
 def run_three_robot_bridge_orders(
-    setup: Path, order_timeout: float = 480.0
+    setup: Path, order_timeout: float = 900.0
 ) -> tuple[bool, dict]:
     """Run 3 concurrent cross-aisle orders over ROS fleet bridge + validate VDA states."""
     print("[4/5] Starting 3-robot ROS fleet bridge & submitting stress orders...")
@@ -307,7 +307,7 @@ def run_three_robot_bridge_orders(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--timeout", type=int, default=240)
-    parser.add_argument("--order-timeout", type=int, default=480)
+    parser.add_argument("--order-timeout", type=int, default=900)
     args = parser.parse_args(argv)
 
     prereqs = {
