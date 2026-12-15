@@ -26,18 +26,70 @@ import sys
 import time
 from pathlib import Path
 
-from valtoryn_tooling.run_multi_robot_check import (
-    EXIT_CHECK_FAILED,
-    EXIT_ENV_UNAVAILABLE,
-    EXIT_SIM_CRASH,
-    EXIT_SUCCESS,
-    bash,
-    bash_retry,
-    service_call,
-    sh,
-)
-
 ROOT = Path(__file__).resolve().parent.parent
+
+EXIT_SUCCESS = 0
+EXIT_ENV_UNAVAILABLE = 2
+EXIT_SIM_CRASH = 3
+EXIT_CHECK_FAILED = 4
+
+
+def sh(cmd: list[str] | str, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    """Run a command; a timeout returns ``returncode=124`` instead of raising."""
+    try:
+        if isinstance(cmd, str):
+            return subprocess.run(
+                cmd,
+                shell=True,
+                executable="/bin/bash",
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        def _text(value) -> str:
+            if value is None:
+                return ""
+            return value.decode(errors="replace") if isinstance(value, bytes) else value
+
+        return subprocess.CompletedProcess(
+            cmd,
+            124,
+            _text(exc.stdout),
+            _text(exc.stderr) + f"[timed out after {timeout:g} s]",
+        )
+
+
+def bash(script: str, setup: Path, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    return sh(f"source {setup} && {script}", timeout=timeout)
+
+
+def bash_retry(
+    script: str,
+    setup: Path,
+    timeout: float = 30.0,
+    attempts: int = 3,
+    ok=lambda result: bool(result.stdout.strip()),
+) -> subprocess.CompletedProcess:
+    result = bash(script, setup, timeout)
+    for _ in range(attempts - 1):
+        if ok(result):
+            break
+        time.sleep(2.0)
+        result = bash(script, setup, timeout)
+    return result
+
+
+def service_call(
+    setup: Path, svc: str, srv_type: str, request: str, timeout: float = 30.0
+) -> str:
+    res = bash(
+        f"ros2 service call {svc} {srv_type} '{request}'",
+        setup,
+        timeout=timeout,
+    )
+    return res.stdout + res.stderr
 
 
 def generate_three_robot_artifacts() -> bool:
@@ -117,11 +169,11 @@ def wait_three_ready(setup: Path, timeout: float = 240.0) -> tuple[bool, str]:
 
 
 def nudge_dynamic_obstacle(setup: Path) -> None:
-    """Nudge the Gazebo dynamic obstacle into the east-central mouth, then stop it."""
+    """Move moving_obstacle off east_c waypoint (6.0, 0.0) into corridor (6.0, 1.4)."""
     move_cmd = (
-        "ros2 topic pub --times 4 /model/moving_obstacle/cmd_vel "
+        "ros2 topic pub --times 5 /model/moving_obstacle/cmd_vel "
         "geometry_msgs/msg/Twist "
-        "'{linear: {x: -0.3, y: 0.0, z: 0.0}, angular: {z: 0.0}}' "
+        "'{linear: {x: 0.0, y: 0.35, z: 0.0}, angular: {z: 0.0}}' "
         "--rate 4"
     )
     stop_cmd = (
