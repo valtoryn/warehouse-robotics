@@ -29,6 +29,10 @@ class FleetApiServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
+    # Python 3.12's TCPServer defaults to a listen backlog of 5.
+    # On macOS, concurrent connections can fill the queue and trigger resets.
+    request_queue_size = socket.SOMAXCONN
+
     # Everything the request handler reads from its server, declared in one place.
     service: OrderService
     log: Callable[[str], None] | None
