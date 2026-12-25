@@ -115,6 +115,12 @@ You may use AI coding tools. The rules are the same as for any change: you are r
 
 **Contributors who are not project maintainers must disclose AI assistance in the pull request description.** The pull-request template has a section for it: say whether you used a tool, which tool and model, and what it did (code, tests, documentation, review). Confirm that you reviewed every line, ran the checks yourself and can explain the change. Disclosure is about transparency, not a penalty; AI-assisted pull requests are welcome. A pull request whose AI use turns out to be undisclosed, or that the author cannot explain, may be closed. Put the disclosure in the description only; do not add AI tools as commit co-authors or trailers. Point the tool at [AGENTS.md](AGENTS.md); it summarizes these rules for agents (the project owner's permanent rules are in [CLAUDE.md](CLAUDE.md) and win if they differ). Do not add an AI tool as a commit co-author or contributor; the person who submits a change is its author.
 
+### Automatic reviews
+
+Review tools such as Sourcery and Greptile may comment on your pull request. Their comments are suggestions and can be wrong: fix what is right, and answer in one line when you disagree. A maintainer decides about the merge.
+
+The description of a pull request belongs to its author. Review tools must not change or remove what you wrote; if one does, restore your text and tell us in a comment. Text that a tool adds does not replace your own AI disclosure and confirmation.
+
 ## Documentation
 
 ### Who writes what
