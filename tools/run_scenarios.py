@@ -156,11 +156,13 @@ def reset_robot_pose(
     subprocess.run(gz_obs_stop, capture_output=True, text=True)
 
     # 3. Publish /initialpose to AMCL in ROS 2
-    _run_bounded(ros_command(
+    res = _run_bounded(ros_command(
         setup_file, "ros2", "topic", "pub", "--once", "/initialpose",
         "geometry_msgs/msg/PoseWithCovarianceStamped",
-        f'{{header: {{frame_id: "map"}}, pose: {{pose: {{position: {{x: {x}, y: {y}, z: 0.0}}, orientation: {{z: {qz:.7f}, w: {qw:.7f}}}}}}}',
+        f'{{header: {{frame_id: "map"}}, pose: {{pose: {{position: {{x: {x}, y: {y}, z: 0.0}}, orientation: {{z: {qz:.7f}, w: {qw:.7f}}}}}}}}}',
     ), timeout=15.0)
+    if res.returncode != 0:
+        print(f"WARNING: publishing /initialpose failed (exit {res.returncode}): {res.stderr.strip()}")
 
     # Allow simulation physics, controllers, and AMCL particle cloud to settle
     time.sleep(2.5)
