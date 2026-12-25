@@ -117,7 +117,7 @@ You may use AI coding tools. The rules are the same as for any change: you are r
 
 ### Automatic reviews
 
-Sourcery and Greptile review pull requests here. Their comments are suggestions and can be wrong: fix what is right, and answer in one line when you disagree. A maintainer decides about the merge.
+Review tools such as Sourcery and Greptile may comment on your pull request. Their comments are suggestions and can be wrong: fix what is right, and answer in one line when you disagree. A maintainer decides about the merge.
 
 The description of a pull request belongs to its author. Review tools must not change or remove what you wrote; if one does, restore your text and tell us in a comment. Text that a tool adds does not replace your own AI disclosure and confirmation.
 
