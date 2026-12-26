@@ -6,6 +6,7 @@ Anything else is refused, because driving part of it would be a different order.
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .facility_model import FacilityMap
@@ -53,3 +54,42 @@ def order_problem(
             f"not the single node {node_ids[0]!r}"
         )
     return None
+
+
+def order_sequence_ids(
+    document: dict[str, Any],
+) -> tuple[dict[str, int], dict[str, int]]:
+    """Return the node and edge sequenceId maps from a received order."""
+    nodes = {
+        str(node["nodeId"]): int(node["sequenceId"])
+        for node in document.get("nodes") or []
+    }
+    edges = {
+        str(edge["edgeId"]): int(edge["sequenceId"])
+        for edge in document.get("edges") or []
+    }
+    return nodes, edges
+
+
+def state_sequence_states(
+    route_nodes: Sequence[str],
+    route_edges: Sequence[str],
+    route_idx: int,
+    at_node: str,
+    node_seqs: dict[str, int],
+    edge_seqs: dict[str, int],
+) -> tuple[list[tuple[str, int, bool]], list[tuple[str, int, bool]], int]:
+    """Build state node/edge triples sharing the order's sequenceId values."""
+    node_states = [
+        (nid, node_seqs.get(nid, 2 * idx), True)
+        for idx, nid in enumerate(route_nodes)
+        if idx >= route_idx
+    ]
+    edge_states = [
+        (eid, edge_seqs.get(eid, 2 * idx + 1), True)
+        for idx, eid in enumerate(route_edges)
+        if idx >= route_idx
+    ]
+    # Without a received order the numbers follow the route; without a route there are none.
+    fallback = 2 * route_idx if route_nodes else 0
+    return node_states, edge_states, node_seqs.get(at_node, fallback)

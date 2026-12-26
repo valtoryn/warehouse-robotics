@@ -47,6 +47,14 @@ class Vda5050SchemaTests(unittest.TestCase):
             self.facility, "order-1", self.route, released_count=3
         )
         jsonschema.validate(order, ORDER_SCHEMA)
+        self.assertEqual(
+            [n["sequenceId"] for n in order["nodes"]],
+            [2 * i for i in range(len(order["nodes"]))],
+        )
+        self.assertEqual(
+            [e["sequenceId"] for e in order["edges"]],
+            [2 * i + 1 for i in range(len(order["edges"]))],
+        )
 
     def test_full_release_order_validates(self):
         order = to_vda5050_order(

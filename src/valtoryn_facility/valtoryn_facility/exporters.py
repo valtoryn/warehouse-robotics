@@ -276,10 +276,12 @@ def to_vda5050_order(
 ) -> dict[str, Any]:
     """Build a VDA 5050 v3 order document for a facility route.
 
-    ``released_count`` implements the released-base + horizon model: nodes with
-    sequenceId below it are released to the robot, the rest are horizon. The
-    document validates against ``schemas/vda5050/order.schema.json`` (vendored
-    from the VDA5050 v3 schema); live-master interop remains gate G-E.
+    ``released_count`` implements the released-base + horizon model: the first
+    ``released_count`` nodes and the edges between them are released to the
+    robot, the rest are horizon. Nodes and edges share one sequenceId sequence,
+    nodes even and edges odd. The document validates against
+    ``schemas/vda5050/order.schema.json`` (vendored from the VDA5050 v3 schema);
+    live-master interop remains gate G-E.
     """
     if not node_ids:
         raise ValueError("a VDA 5050 order needs at least one node")
@@ -295,13 +297,13 @@ def to_vda5050_order(
         )
 
     nodes = []
-    for sequence, node_id in enumerate(node_ids):
+    for index, node_id in enumerate(node_ids):
         pose = facility.nodes[node_id].pose
         nodes.append(
             {
                 "nodeId": node_id,
-                "sequenceId": sequence,
-                "released": sequence < released,
+                "sequenceId": 2 * index,
+                "released": index < released,
                 "nodePosition": {
                     "x": round(pose.x, 4),
                     "y": round(pose.y, 4),
@@ -313,15 +315,15 @@ def to_vda5050_order(
         )
 
     edges = []
-    for sequence, (start, end) in enumerate(zip(node_ids, node_ids[1:])):
+    for index, (start, end) in enumerate(zip(node_ids, node_ids[1:])):
         edge = facility.edge_between(start, end)
         # v3 edge schema: maximumSpeed + actions; connectivity is implied by
         # node sequence, so start/end node ids are not carried on the edge.
         edges.append(
             {
                 "edgeId": edge.id,
-                "sequenceId": sequence,
-                "released": sequence + 1 < released,
+                "sequenceId": 2 * index + 1,
+                "released": index + 1 < released,
                 "maximumSpeed": round(facility.effective_speed(edge), 4),
                 "actions": [],
             }
@@ -426,10 +428,10 @@ def apply_horizon_update(
         raise ValueError(
             "VDA 5050 released nodes cannot be withdrawn; only additional nodes may be released"
         )
-    for node in updated["nodes"]:
-        node["released"] = node["sequenceId"] < released_count
-    for edge in updated.get("edges", []):
-        edge["released"] = edge["sequenceId"] + 1 < released_count
+    for index, node in enumerate(updated["nodes"]):
+        node["released"] = index < released_count
+    for index, edge in enumerate(updated.get("edges", [])):
+        edge["released"] = index + 1 < released_count
     updated["orderUpdateId"] = int(updated.get("orderUpdateId", 0)) + 1
     return updated
 

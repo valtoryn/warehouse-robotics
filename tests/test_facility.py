@@ -384,7 +384,14 @@ class ExporterTests(unittest.TestCase):
         )
         self.assertEqual(order["orderId"], "order-1")
         self.assertEqual(order["orderUpdateId"], 0)
-        self.assertEqual([n["sequenceId"] for n in order["nodes"]], list(range(len(route.node_ids))))
+        self.assertEqual(
+            [n["sequenceId"] for n in order["nodes"]],
+            [2 * i for i in range(len(route.node_ids))],
+        )
+        self.assertEqual(
+            [e["sequenceId"] for e in order["edges"]],
+            [2 * i + 1 for i in range(len(route.node_ids) - 1)],
+        )
         self.assertEqual([n["released"] for n in order["nodes"][:3]], [True, True, True])
         self.assertFalse(any(n["released"] for n in order["nodes"][3:]))
         self.assertEqual(len(order["edges"]), len(route.node_ids) - 1)

@@ -47,7 +47,7 @@ from typing import Any, Callable, Protocol
 from .api import OrderService
 from .exporters import vehicle_state
 from .facility_model import FacilityMap, repo_root
-from .vda_orders import order_problem, structure_problem
+from .vda_orders import order_problem, order_sequence_ids, state_sequence_states, structure_problem
 
 log = logging.getLogger("valtoryn_facility.vda_mqtt")
 
@@ -199,6 +199,7 @@ class VdaMqttGateway:
             rid: [] for rid in self.robots
         }
         self._accepted_orders: dict[str, tuple[str, int]] = {}  # orderId -> robot, orderUpdateId
+        self._order_sequences: dict[str, tuple[dict[str, int], dict[str, int]]] = {}
         self._last_order_id: dict[str, str] = {}
         self._order_schema = order_schema if order_schema is not None else load_order_schema()
         if self._order_schema is None:
@@ -533,8 +534,10 @@ class VdaMqttGateway:
             "robot_id": robot_id,
         }
         try:
+            sequences = order_sequence_ids(document)
             self.service.submit_order(body, f"vda:{robot_id}:{order_id}:{update_id}")
             self._accepted_orders[order_id] = (robot_id, update_id)
+            self._order_sequences[order_id] = sequences
             self._last_order_id[robot_id] = order_id
             if self.auto_dispatch:
                 self.service.dispatch({})
@@ -605,16 +608,10 @@ class VdaMqttGateway:
             route_nodes = coord.routes.get(robot_id, ())
             route_edges = coord.route_edges.get(robot_id, ())
             route_idx = coord.route_index.get(robot_id, 0)
-            node_states = [
-                (nid, idx, True)
-                for idx, nid in enumerate(route_nodes)
-                if idx >= route_idx
-            ]
-            edge_states = [
-                (eid, idx, True)
-                for idx, eid in enumerate(route_edges)
-                if idx >= route_idx
-            ]
+            node_states, edge_states, last_seq = state_sequence_states(
+                route_nodes, route_edges, route_idx, robot.at_node,
+                *self._order_sequences.get(order_id, ({}, {})),
+            )
             pose_tuple: tuple[float, float, float] | None = None
             if sim_controller is not None:
                 pose_info = sim_controller.robot_pose(robot_id)
@@ -653,7 +650,7 @@ class VdaMqttGateway:
                 node_states=node_states,
                 edge_states=edge_states,
                 last_node_id=robot.at_node,
-                last_node_sequence_id=route_idx if route_nodes else 0,
+                last_node_sequence_id=last_seq,
                 position=pose_tuple,
                 battery=robot.battery,
                 driving=is_driving,
