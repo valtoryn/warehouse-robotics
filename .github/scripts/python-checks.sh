@@ -4,6 +4,8 @@
 # build verification, and dependency license audit. No ROS, no Gazebo, no network.
 #
 # Run from anywhere:   bash .github/scripts/python-checks.sh
+# List checks:         bash .github/scripts/python-checks.sh --list
+# Run matching checks: bash .github/scripts/python-checks.sh --only lint
 #
 # Prerequisites (the same as CI): the pinned requirements and the editable
 # installs, see CONTRIBUTING.md:
@@ -17,14 +19,48 @@ set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/../.." || exit 2
 
+list=0
+only=""
+case "$#" in
+  0) ;;
+  1)
+    if [ "$1" != "--list" ]; then
+      echo "Usage: $0 [--list | --only TEXT]" >&2
+      exit 2
+    fi
+    list=1
+    ;;
+  2)
+    if [ "$1" != "--only" ] || [ -z "$2" ]; then
+      echo "Usage: $0 [--list | --only TEXT]" >&2
+      exit 2
+    fi
+    only="$2"
+    ;;
+  *)
+    echo "Usage: $0 [--list | --only TEXT]" >&2
+    exit 2
+    ;;
+esac
+
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
 failed=()
+matched=0
+shopt -s nocasematch
 
 check() {
   local name="$1"
   shift
+  if [ "$list" -eq 1 ]; then
+    echo "$name"
+    return
+  fi
+  if [ -n "$only" ] && [[ "$name" != *"$only"* ]]; then
+    return
+  fi
+  matched=$((matched + 1))
   echo "::group::${name}"
   echo "+ $*"
   if "$@"; then
@@ -159,7 +195,23 @@ check "Dependency license audit" python tools/audit_deps.py
 check "CiA 402 bench-harness self-test (simulated, E1)" \
   python tools/run_drive_bench_check.py --simulate --out "$out/drive_conformance.json"
 
+if [ "$list" -eq 1 ]; then
+  exit 0
+fi
 echo
+if [ -n "$only" ]; then
+  if [ "$matched" -eq 0 ]; then
+    echo "No checks match: $only" >&2
+    exit 2
+  fi
+  if [ "${#failed[@]}" -eq 0 ]; then
+    echo "Partial run passed ($matched check(s) ran)."
+    exit 0
+  fi
+  printf '  - %s\n' "${failed[@]}" >&2
+  echo "Partial run failed ($matched check(s) ran)." >&2
+  exit 1
+fi
 if [ "${#failed[@]}" -eq 0 ]; then
   echo "All Python checks passed."
   exit 0
