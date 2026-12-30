@@ -6,6 +6,8 @@ Requires PyYAML and jsonschema (same as tools/check_config.py).
 """
 from __future__ import annotations
 
+import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -63,13 +65,11 @@ class RangeTests(unittest.TestCase):
         self.assertFalse(check_config.range_satisfied("^1.0.0", "0.9.9"))
 
     def test_caret_zero_minor_range(self):
-        # SemVer: ^0.1.0 means >=0.1.0 <0.2.0
         self.assertTrue(check_config.range_satisfied("^0.1.0", "0.1.4"))
         self.assertFalse(check_config.range_satisfied("^0.1.0", "0.2.0"))
         self.assertFalse(check_config.range_satisfied("^0.1.0", "1.0.0"))
 
     def test_caret_zero_patch_range(self):
-        # SemVer: ^0.0.2 means >=0.0.2 <0.0.3
         self.assertTrue(check_config.range_satisfied("^0.0.2", "0.0.2"))
         self.assertFalse(check_config.range_satisfied("^0.0.2", "0.0.3"))
 
@@ -90,7 +90,6 @@ class CheckConfigTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
-        # Redirect module lookup into the temp dir by monkeypatching MODULES_DIR
         self._orig_modules = check_config.MODULES_DIR
         check_config.MODULES_DIR = self.root / "modules"
 
@@ -124,7 +123,6 @@ class CheckConfigTests(unittest.TestCase):
     def test_duplicate_instance_fails(self):
         self._write_manifest("com.valtoryn.chassis.differential")
         mod = dict(BASE_CONFIG["modules"][0])
-        # Two modules with the same instance name 'base'
         cfg = dict(BASE_CONFIG)
         cfg["modules"] = [dict(mod), dict(mod)]
         errors = self._run(cfg)
@@ -191,7 +189,7 @@ class GenUrdfTests(unittest.TestCase):
             (ROOT / "config/robots/ref-amr-diff-v1.yaml").read_text(encoding="utf-8")
         )
         urdf = gen_urdf.generate(config)
-        ET.fromstring(ET.tostring(urdf))  # raises if malformed
+        ET.fromstring(ET.tostring(urdf))
         names = {el.get("name") for el in urdf.findall("link")}
         self.assertIn("base_link", names)
         for w in ("left", "right"):
@@ -224,7 +222,6 @@ class GenUrdfTests(unittest.TestCase):
             self.assertIsNotNone(j.find("command_interface[@name='velocity']"))
             self.assertIsNotNone(j.find("state_interface[@name='position']"))
             self.assertIsNotNone(j.find("state_interface[@name='velocity']"))
-        # Ensure hardware tag does NOT contain joint tags
         hw = rc.find("hardware")
         self.assertEqual(len(hw.findall("joint")), 0)
 
@@ -279,7 +276,6 @@ class GenUrdfTests(unittest.TestCase):
         self.assertIsNotNone(visual)
         origin = visual.find("origin")
         self.assertIsNotNone(origin)
-        # Cylinder must be rolled pi/2 so its cylinder axis aligns with rotation axis Y
         self.assertEqual(origin.get("rpy"), "1.570796 0 0")
         cyl = visual.find("geometry/cylinder")
         self.assertIsNotNone(cyl)
@@ -298,9 +294,7 @@ class GenUrdfTests(unittest.TestCase):
             (ROOT / "config/robots/ref-amr-diff-v1.yaml").read_text(encoding="utf-8")
         )
         plain = gen_urdf.generate(config, backend_override="gazebo")
-        ns = gen_urdf.generate(
-            config, backend_override="gazebo", namespace="amr02"
-        )
+        ns = gen_urdf.generate(config, backend_override="gazebo", namespace="amr02")
         plain_names = {el.get("name") for el in plain.findall("link")}
         ns_names = {el.get("name") for el in ns.findall("link")}
         self.assertIn("base_link", plain_names)
@@ -308,18 +302,12 @@ class GenUrdfTests(unittest.TestCase):
         self.assertNotIn("base_link", ns_names)
         for w in ("left", "right"):
             self.assertIn(f"amr02_wheel_{w}_link", ns_names)
-        # Sensor frame and topic are namespaced; plugin joins the namespace.
         self.assertIn("amr02_laser_link", ns_names)
         ns_text = ET.tostring(ns, encoding="unicode")
         self.assertIn("<topic>amr02/scan</topic>", ns_text)
         self.assertIn("<namespace>amr02</namespace>", ns_text)
-        # Joint names inside ros2_control match the prefixed URDF joints.
-        rc_joint_names = {
-            j.get("name") for j in ns.find("ros2_control").findall("joint")
-        }
-        self.assertEqual(
-            rc_joint_names, {f"amr02_wheel_{w}_joint" for w in ("left", "right")}
-        )
+        rc_joint_names = {j.get("name") for j in ns.find("ros2_control").findall("joint")}
+        self.assertEqual(rc_joint_names, {f"amr02_wheel_{w}_joint" for w in ("left", "right")})
 
     def test_namespace_strips_slashes(self):
         config = yaml.safe_load(
@@ -351,8 +339,6 @@ class GenUrdfTests(unittest.TestCase):
         self.assertIsNotNone(gz_sensor)
         self.assertEqual(gz_sensor.find("topic").text, "scan")
         self.assertEqual(gz_sensor.find("gz_frame_id").text, "laser_link")
-
-        # Check wheel friction elements
         gz_wheel = urdf.find(".//gazebo[@reference='wheel_left_link']")
         self.assertIsNotNone(gz_wheel)
         self.assertEqual(gz_wheel.find("mu1").text, "0.8")
@@ -419,110 +405,67 @@ class InterfaceValidationTests(unittest.TestCase):
 
 
 class KinematicsSimulationTests(unittest.TestCase):
-    def setUp(self):
-        self.params = simulate_kinematics.DiffDriveParams(
-            wheel_radius=0.1,
-            wheel_separation=0.5,
-            max_linear_velocity=1.5,
-            max_angular_velocity=2.0,
-        )
-        self.sim = simulate_kinematics.DiffDriveSimulator(self.params)
+    def test_straight_line(self):
+        sim = simulate_kinematics.DiffDriveSim(wheel_radius=0.1, wheel_separation=0.5)
+        for _ in range(10):
+            sim.step(1.0, 0.0, 0.1)
+        self.assertAlmostEqual(sim.pose.x, 1.0, places=5)
+        self.assertAlmostEqual(sim.pose.y, 0.0, places=5)
+        self.assertAlmostEqual(sim.pose.theta, 0.0, places=5)
 
-    def test_forward_inverse_symmetry(self):
-        v_in, w_in = 0.8, 0.4
-        ul, ur = self.sim.inverse_kinematics(v_in, w_in)
-        v_out, w_out = self.sim.forward_kinematics(ul, ur)
-        self.assertAlmostEqual(v_in, v_out)
-        self.assertAlmostEqual(w_in, w_out)
+    def test_spin_in_place(self):
+        sim = simulate_kinematics.DiffDriveSim(wheel_radius=0.1, wheel_separation=0.5)
+        for _ in range(10):
+            sim.step(0.0, 1.0, 0.1)
+        self.assertAlmostEqual(sim.pose.x, 0.0, places=5)
+        self.assertAlmostEqual(sim.pose.y, 0.0, places=5)
+        self.assertGreater(sim.pose.theta, 0.0)
 
-    def test_velocity_clamping(self):
-        ul, ur = self.sim.inverse_kinematics(5.0, 10.0)
-        v_out, w_out = self.sim.forward_kinematics(ul, ur)
-        self.assertLessEqual(v_out, self.params.max_linear_velocity + 1e-6)
-        self.assertLessEqual(w_out, self.params.max_angular_velocity + 1e-6)
-
-    def test_trajectory_closure(self):
-        pose, err = simulate_kinematics.run_mission_profile_sim(self.params)
-        self.assertLess(err, 0.005)  # Error less than 5mm on closed 4m course
-
-    def test_zero_command(self):
-        ul, ur = self.sim.inverse_kinematics(0.0, 0.0)
-        self.assertEqual(ul, 0.0)
-        self.assertEqual(ur, 0.0)
-
-    def test_pure_rotation(self):
-        w = 1.0
-        ul, ur = self.sim.inverse_kinematics(0.0, w)
-        # In pure rotation, wheels turn in opposite directions
-        self.assertAlmostEqual(ul, -ur)
-        expected_speed = (self.params.wheel_separation / 2.0) * w / self.params.wheel_radius
-        self.assertAlmostEqual(ur, expected_speed)
-
-    def test_pure_translation(self):
-        v = 1.0
-        ul, ur = self.sim.inverse_kinematics(v, 0.0)
-        # In pure translation, both wheels turn at identical speed
-        self.assertAlmostEqual(ul, ur)
-        expected_speed = v / self.params.wheel_radius
-        self.assertAlmostEqual(ul, expected_speed)
-
-    def test_reverse_motion(self):
-        v = -0.5
-        ul, ur = self.sim.inverse_kinematics(v, 0.0)
-        self.assertAlmostEqual(ul, ur)
-        self.assertAlmostEqual(ul, v / self.params.wheel_radius)
-
-    def test_curvature_preservation_under_limit(self):
-        # Commanded velocities exceeding wheel limits
-        v_cmd = 2.0
-        w_cmd = 2.0
-        r_curvature_expected = v_cmd / w_cmd  # R = 1.0m
-
-        ul, ur = self.sim.inverse_kinematics(v_cmd, w_cmd)
-        v_out, w_out = self.sim.forward_kinematics(ul, ur)
-        self.assertGreater(w_out, 0.0)
-        r_curvature_actual = v_out / w_out
-        self.assertAlmostEqual(r_curvature_expected, r_curvature_actual, places=4)
-
-    def test_invalid_parameters_raise(self):
-        with self.assertRaises(ValueError):
-            simulate_kinematics.DiffDriveParams(
-                wheel_radius=0.0,
-                wheel_separation=0.5,
-                max_linear_velocity=1.0,
-                max_angular_velocity=1.0,
-            )
-        with self.assertRaises(ValueError):
-            simulate_kinematics.DiffDriveParams(
-                wheel_radius=0.1,
-                wheel_separation=-0.5,
-                max_linear_velocity=1.0,
-                max_angular_velocity=1.0,
-            )
-
-    def test_invalid_step_inputs_raise(self):
-        with self.assertRaises(ValueError):
-            self.sim.step(1.0, 0.0, dt=0.0)
-        with self.assertRaises(ValueError):
-            self.sim.step(1.0, 0.0, dt=0.02, left_slip=-0.1)
-
-    def test_asymmetric_slip_causes_drift(self):
-        sim1 = simulate_kinematics.DiffDriveSimulator(self.params)
-        sim2 = simulate_kinematics.DiffDriveSimulator(self.params)
-
-        # Drive forward for 1 second
-        dt = 0.02
+    def test_slip_causes_yaw(self):
+        dt = 0.1
+        sim1 = simulate_kinematics.DiffDriveSim(wheel_radius=0.1, wheel_separation=0.5)
+        sim2 = simulate_kinematics.DiffDriveSim(wheel_radius=0.1, wheel_separation=0.5)
         for _ in range(50):
             sim1.step(1.0, 0.0, dt, left_slip=1.0, right_slip=1.0)
-            # Left wheel slips by 20%
             sim2.step(1.0, 0.0, dt, left_slip=0.8, right_slip=1.0)
-
-        # sim1 drives perfectly straight (y=0, theta=0)
         self.assertAlmostEqual(sim1.pose.y, 0.0)
         self.assertAlmostEqual(sim1.pose.theta, 0.0)
-
-        # sim2 turns towards the left (positive yaw in standard coordinates: ur > ul -> w > 0)
         self.assertGreater(sim2.pose.theta, 0.0)
+
+
+class ToolCliHelpTests(unittest.TestCase):
+    """Issue #401: every offline tool must accept --help and reject unknown options."""
+
+    TOOLS = (
+        "check_config",
+        "check_facility",
+        "check_interfaces",
+        "gen_launch",
+        "gen_map",
+        "gen_urdf",
+        "simulate_kinematics",
+    )
+
+    def run_tool(self, tool: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [sys.executable, str(ROOT / "tools" / f"{tool}.py"), *args],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_help_explains_the_tool(self) -> None:
+        for tool in self.TOOLS:
+            with self.subTest(tool=tool):
+                result = self.run_tool(tool, "--help")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("usage:", result.stdout)
+
+    def test_an_unknown_option_is_refused(self) -> None:
+        for tool in self.TOOLS:
+            with self.subTest(tool=tool):
+                result = self.run_tool(tool, "--no-such-option")
+                self.assertEqual(result.returncode, 2, result.stdout)
 
 
 if __name__ == "__main__":

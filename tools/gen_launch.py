@@ -17,6 +17,8 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
+
 import sys
 from pathlib import Path
 
@@ -248,12 +250,26 @@ def generate_launch_description():
 '''
 
 
-def main() -> int:
-    if len(sys.argv) < 2:
-        print(__doc__)
-        return 2
-    cfg_path = Path(sys.argv[1])
-    out_dir = Path(sys.argv[sys.argv.index("--out-dir") + 1]) if "--out-dir" in sys.argv else Path("generated")
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "config",
+        type=Path,
+        help="robot config YAML path",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("generated"),
+        help="directory for generated launch and parameter files (default: generated)",
+    )
+    args = parser.parse_args(argv)
+    cfg_path = args.config
+    out_dir = args.out_dir
     config = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
     name = cfg_path.stem
     out_dir.mkdir(parents=True, exist_ok=True)

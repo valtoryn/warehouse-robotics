@@ -18,6 +18,8 @@ Exit status is non-zero if any error is found.
 """
 from __future__ import annotations
 
+import argparse
+
 import re
 import sys
 from pathlib import Path
@@ -244,11 +246,23 @@ def check_all_manifests(manifest_schema: dict) -> list[str]:
     return errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "configs",
+        nargs="*",
+        type=Path,
+        help="robot config YAML files (default: all config/robots/*.yaml)",
+    )
+    args = parser.parse_args(argv)
     config_schema = load_yaml(CONFIG_SCHEMA)
     manifest_schema = load_yaml(MANIFEST_SCHEMA)
 
-    configs = [Path(p) for p in sys.argv[1:]] or sorted(CONFIG_DIR.glob("*.yaml"))
+    configs = list(args.configs) or sorted(CONFIG_DIR.glob("*.yaml"))
     all_errors: list[str] = []
     for cfg in configs:
         all_errors += check_config(cfg, config_schema, manifest_schema)

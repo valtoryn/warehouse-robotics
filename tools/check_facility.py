@@ -13,6 +13,8 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
+
 import sys
 from pathlib import Path
 
@@ -43,10 +45,21 @@ def check_document(path: Path, schema: dict) -> tuple[list[str], list[str]]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = list(sys.argv[1:] if argv is None else argv)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "paths",
+        nargs="*",
+        type=Path,
+        help="facility YAML files (default: all facilities/*.yaml)",
+    )
+    args = parser.parse_args(argv)
     schema = yaml.safe_load((ROOT / SCHEMA_RELPATH).read_text(encoding="utf-8"))
-    if args:
-        paths = [Path(a) for a in args]
+    if args.paths:
+        paths = list(args.paths)
     else:
         paths = sorted((ROOT / "facilities").glob("*.yaml"))
 

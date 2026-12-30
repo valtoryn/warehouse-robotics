@@ -13,6 +13,8 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
+
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -190,7 +192,13 @@ def check_bt_xml(xml_path: Path) -> list[str]:
     return errors
 
 
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.parse_args(argv)
     errors: list[str] = []
 
     if not INTERFACES_DIR.exists():

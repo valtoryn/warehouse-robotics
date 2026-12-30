@@ -31,6 +31,8 @@ Usage:
 """
 from __future__ import annotations
 
+import argparse
+
 import math
 import sys
 from dataclasses import dataclass
@@ -205,8 +207,21 @@ def run_mission_profile_sim(params: DiffDriveParams) -> tuple[RobotPose, float]:
     return (sim.pose, closure_error)
 
 
-def main() -> int:
-    cfg_file = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "config" / "robots" / "ref-amr-diff-v1.yaml"
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    parser.add_argument(
+        "config",
+        nargs="?",
+        type=Path,
+        default=ROOT / "config" / "robots" / "ref-amr-diff-v1.yaml",
+        help="robot config YAML (default: config/robots/ref-amr-diff-v1.yaml)",
+    )
+    args = parser.parse_args(argv)
+    cfg_file = args.config
     params = load_params_from_config(cfg_file)
 
     print(f"Testing kinematics for: {cfg_file.name}")
