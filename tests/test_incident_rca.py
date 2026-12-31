@@ -74,6 +74,45 @@ class AnomalyAndRcaTests(unittest.TestCase):
         self.assertEqual(len(res["anomalies"]), 1)
         self.assertEqual(res["anomalies"][0]["direction"], "high")
 
+    def test_anomaly_short_lists_and_original_index(self) -> None:
+        # One outlier in 5..10 values: a mean/std z-score cannot reach 2.5
+        # below 8 samples, so every length must still flag only the outlier.
+        base = [10.0, 10.2, 9.8, 10.1, 9.9, 10.0, 10.2, 9.8, 10.1]
+        for n in range(5, 11):
+            with self.subTest(n=n):
+                res = detect_statistical_anomalies(
+                    base[: n - 1] + [100.0], metric_name="latency_ms", z_threshold=2.5
+                )
+                self.assertTrue(res["data_sufficient"])
+                self.assertEqual([a["index"] for a in res["anomalies"]], [n - 1])
+                self.assertEqual(res["anomalies"][0]["direction"], "high")
+
+        # The issue's example, plus no-outlier, equal, and jitter cases.
+        res = detect_statistical_anomalies([1.0, 1.0, 1.0, 1.0, 1000.0], metric_name="m")
+        self.assertEqual([a["index"] for a in res["anomalies"]], [4])
+        self.assertEqual(
+            detect_statistical_anomalies(
+                [10.0, 10.2, 9.8, 10.1, 9.9, 10.0], metric_name="m"
+            )["anomalies"],
+            [],
+        )
+        self.assertEqual(
+            detect_statistical_anomalies([7.0] * 6, metric_name="m")["anomalies"], []
+        )
+        self.assertEqual(
+            detect_statistical_anomalies(
+                [10.0, 10.0, 10.0, 10.0, 10.1], metric_name="m"
+            )["anomalies"],
+            [],
+        )
+
+        # Non-finite values are skipped without shifting reported indices.
+        res = detect_statistical_anomalies(
+            [math.nan, 1.0, 1.0, math.inf, 1.0, 1.0, 1000.0], metric_name="m"
+        )
+        self.assertEqual(res["sample_count"], 5)
+        self.assertEqual([a["index"] for a in res["anomalies"]], [6])
+
     def test_incident_correlation_never_claims_certain_root_cause(self) -> None:
         events = [
             IncidentEvent(10.0, "battery", "amr_01", "battery dropped below 20%"),
