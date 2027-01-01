@@ -24,6 +24,7 @@ from valtoryn_facility.api import OrderService, make_server
 from valtoryn_facility.coordinator import FleetCoordinator, OrderState, RobotState
 from valtoryn_facility.facility_model import load_facility
 from valtoryn_facility.inventory import InventoryManager
+from valtoryn_facility.inventory_ops import ReservationLedger
 from valtoryn_facility.pathfinding import (
     ObstacleManager,
     compare_algorithms,
@@ -169,6 +170,88 @@ class TestInventoryManager(unittest.TestCase):
             self.assertGreaterEqual(len(inv2.recent_movements()), 3)
             inv2.close()
 
+    def test_short_pick_is_recorded_unverified(self) -> None:
+        inv = InventoryManager(available_nodes={"pick_1", "pick_2", "pick_3", "pick_4"})
+        inv.items["SKU-102"].quantity = 0
+        empty = inv.record_pickup_verification(
+            order_id="ord-empty", robot_id="amr_01", pickup_node="pick_1", sku="SKU-102", quantity=5, timestamp=1.0
+        )
+        self.assertIsNotNone(empty)
+        self.assertEqual(empty.delta, 0)
+        self.assertFalse(empty.verified, "empty shelf pick must not be verified")
+        self.assertIn("missing 5", empty.note)
+        self.assertFalse(inv.verification_status("ord-empty")["pickup_verified"])
+
+        inv.items["SKU-102"].quantity = 2
+        partial = inv.record_pickup_verification(
+            order_id="ord-partial", robot_id="amr_01", pickup_node="pick_1", sku="SKU-102", quantity=5, timestamp=2.0
+        )
+        self.assertIsNotNone(partial)
+        self.assertEqual(partial.delta, -2)
+        self.assertEqual(partial.quantity_after, 0)
+        self.assertFalse(partial.verified, "short pick must not be verified")
+        self.assertIn("missing 3", partial.note)
+
+        # Repeated call for the same order records nothing and does not touch stock.
+        self.assertIsNone(
+            inv.record_pickup_verification(
+                order_id="ord-partial", robot_id="amr_01", pickup_node="pick_1", sku="SKU-102", quantity=5, timestamp=3.0
+            )
+        )
+        self.assertEqual(inv.items["SKU-102"].quantity, 0)
+
+        inv.items["SKU-102"].quantity = 7
+        full = inv.record_pickup_verification(
+            order_id="ord-full", robot_id="amr_01", pickup_node="pick_1", sku="SKU-102", quantity=5, timestamp=4.0
+        )
+        self.assertIsNotNone(full)
+        self.assertEqual(full.delta, -5)
+        self.assertTrue(full.verified)
+        self.assertTrue(inv.verification_status("ord-full")["pickup_verified"])
+
+        # Stock below zero (for example from an old database) counts as an empty shelf.
+        inv.items["SKU-102"].quantity = -3
+        negative = inv.record_pickup_verification(
+            order_id="ord-negative", robot_id="amr_01", pickup_node="pick_1", sku="SKU-102", quantity=5, timestamp=5.0
+        )
+        self.assertIsNotNone(negative)
+        self.assertEqual(negative.delta, 0)
+        self.assertEqual(inv.items["SKU-102"].quantity, 0)
+        self.assertIn("missing 5", negative.note)
+
+        # The customer-order path knows short picks too and does not deduct them again.
+        inv.items["SKU-102"].quantity = 7
+        self.assertIsNone(
+            ReservationLedger(inv).commit_pick(
+                order_id="co-1", sku="SKU-102", quantity=5, task_id="ord-partial",
+                robot_id="amr_01", location_node="pick_1", timestamp=6.0,
+            )
+        )
+        self.assertEqual(inv.items["SKU-102"].quantity, 7)
+
+        # A customer-order pick that takes less than requested is not verified.
+        inv.items["SKU-102"].quantity = 3
+        short_mov = ReservationLedger(inv).commit_pick(
+            order_id="co-short", sku="SKU-102", quantity=5, task_id="ord-short-co",
+            robot_id="amr_01", location_node="pick_1", timestamp=7.0,
+        )
+        self.assertIsNotNone(short_mov)
+        self.assertFalse(short_mov.verified)
+        self.assertEqual(short_mov.delta, -3)
+        self.assertIn("missing 2", short_mov.note)
+        self.assertIn("ord-short-co", inv._short_pickups)
+        self.assertNotIn("ord-short-co", inv._verified_pickups)
+        self.assertEqual(inv.items["SKU-102"].quantity, 0)
+
+        # Stock below zero counts as empty.
+        inv.items["SKU-102"].quantity = -3
+        empty_mov = ReservationLedger(inv).commit_pick(
+            order_id="co-negative", sku="SKU-102", quantity=5, task_id="ord-negative-co",
+            robot_id="amr_01", location_node="pick_1", timestamp=8.0,
+        )
+        self.assertEqual(empty_mov.delta, 0)
+        self.assertIn("missing 5", empty_mov.note)
+
 
 class TestTwinEngineAndScenarios(unittest.TestCase):
     def test_task_lifecycle_energy_and_inventory_verification(self) -> None:
@@ -212,6 +295,22 @@ class TestTwinEngineAndScenarios(unittest.TestCase):
         total = twin.v2_state()["analytics"]["total_distance_m"]
         self.assertAlmostEqual(total, sum(trip_distances), delta=1.0)
         self.assertGreater(total, trip_distances[1])
+
+    def test_short_pick_is_shown_in_the_event_log(self) -> None:
+        _, service, sim, twin = _build_stack(4)
+        twin.inventory.items["SKU-102"].quantity = 0
+        twin.create_v2_task(pickup_node="pick_1", dropoff_node="drop_1", priority=2, sku="SKU-102")
+        for _ in range(280):
+            sim.step_once()
+            if service.coordinator.orders[0].state == OrderState.COMPLETED:
+                break
+        # The order still completes; only the record of the pick says what is missing.
+        self.assertEqual(service.coordinator.orders[0].state, OrderState.COMPLETED)
+        messages = [entry["message"] for entry in twin.v2_state()["events"]["activity"] if entry["kind"] == "inventory"]
+        self.assertTrue(any("pickup NOT verified" in m and "missing 1" in m for m in messages), messages)
+        self.assertFalse(any("verified pickup" in m for m in messages), messages)
+        # Nothing was loaded, so no delivery is verified either.
+        self.assertEqual(twin.v2_state()["inventory_summary"]["verified_deliveries"], 0)
 
     def test_dynamic_obstacle_reroutes_active_robot(self) -> None:
         _, service, sim, twin = _build_stack(2)

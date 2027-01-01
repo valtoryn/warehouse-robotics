@@ -98,11 +98,18 @@ class TickMixin(_Host):
                                     )
                                     if mov:
                                         self._order_sku[order.order_id] = mov.sku
-                                        self._log(
-                                            "inventory",
-                                            f"{rid} verified pickup {mov.sku} ({mov.barcode_scanned}) at {order.request.pickup_node}",
-                                            rid,
-                                        )
+                                        if mov.verified:
+                                            self._log(
+                                                "inventory",
+                                                f"{rid} verified pickup {mov.sku} ({mov.barcode_scanned}) at {order.request.pickup_node}",
+                                                rid,
+                                            )
+                                        else:
+                                            self._log(
+                                                "inventory",
+                                                f"{rid} pickup NOT verified: {mov.note}",
+                                                rid,
+                                            )
 
                 if delta_d > 1e-6:
                     rate = ENERGY_WH_PER_M_LOADED if carrying else ENERGY_WH_PER_M_EMPTY

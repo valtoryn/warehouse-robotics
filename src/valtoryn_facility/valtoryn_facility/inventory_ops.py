@@ -267,7 +267,9 @@ class ReservationLedger:
         qty = max(1, int(quantity))
         ts = round(timestamp, 3)
         with self.inventory._lock, self._lock:
-            if task_id and task_id in self.inventory._verified_pickups:
+            if task_id and (
+                task_id in self.inventory._verified_pickups or task_id in self.inventory._short_pickups
+            ):
                 return None
             rids = self._by_order.get(order_id, [])
             target: StockReservation | None = None
@@ -281,19 +283,29 @@ class ReservationLedger:
                 return None
             if target is not None:
                 remaining = max(0, target.quantity - target.committed_qty)
-                deduct = min(qty, remaining, item.quantity)
+                deduct = min(qty, remaining, max(0, item.quantity))
                 target.committed_qty += deduct
                 target.updated_at = ts
                 if target.committed_qty >= target.quantity:
                     target.status = "COMMITTED"
                 self._persist_reservation(target)
             else:
-                deduct = min(qty, item.quantity)
+                deduct = min(qty, max(0, item.quantity))
+            missing = qty - deduct
             item.quantity = max(0, item.quantity - deduct)
             item.updated_at = ts
             self.inventory._persist_item(item)
-            if task_id:
-                self.inventory._verified_pickups[task_id] = sku_clean
+            if missing:
+                if task_id:
+                    self.inventory._short_pickups[task_id] = sku_clean
+                note = (
+                    f"Committed {deduct}x {sku_clean} for {order_id}; "
+                    f"requested {qty}x, missing {missing}; not verified"
+                )
+            else:
+                if task_id:
+                    self.inventory._verified_pickups[task_id] = sku_clean
+                note = f"Committed {deduct}x {sku_clean} for {order_id}"
             mov = StockMovement(
                 movement_id=self.inventory._next_mov_id(),
                 timestamp=ts,
@@ -305,8 +317,8 @@ class ReservationLedger:
                 order_id=task_id or order_id,
                 location_node=location_node,
                 barcode_scanned=item.barcode,
-                verified=True,
-                note=f"Committed {deduct}x {sku_clean} for {order_id}",
+                verified=missing == 0,
+                note=note,
             )
             self.inventory._record_movement(mov)
             return mov

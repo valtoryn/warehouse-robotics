@@ -119,6 +119,9 @@ class InventoryManager:
         self.movements: list[StockMovement] = []
         self._mov_seq = 0
         self._verified_pickups: dict[str, str] = {}
+        # Picks that took less than requested. They are not verified, but the order
+        # is still marked as handled so that a repeated call records nothing.
+        self._short_pickups: dict[str, str] = {}
         self._verified_deliveries: dict[str, str] = {}
 
         if self._db_path:
@@ -392,32 +395,45 @@ class InventoryManager:
         quantity: int = 1,
         timestamp: float = 0.0,
     ) -> StockMovement | None:
-        """Deduct picked stock and record barcode verification (idempotent per order)."""
+        """Deduct picked stock and record the pick (idempotent per order).
+
+        A pick that takes less than the requested quantity is recorded with
+        ``verified=False`` and names the missing quantity in its note.
+        """
         with self._lock:
-            if order_id in self._verified_pickups:
+            if order_id in self._verified_pickups or order_id in self._short_pickups:
                 return None
             item = self.items.get(sku.upper()) if sku else self.find_by_node(pickup_node)
             if item is None:
                 return None
             qty = max(1, int(quantity))
-            delta = -min(qty, item.quantity) if item.quantity > 0 else 0
-            item.quantity = max(0, item.quantity + delta)
+            taken = min(qty, max(0, item.quantity))
+            missing = qty - taken
+            item.quantity = max(0, item.quantity - taken)
             item.updated_at = round(timestamp, 3)
             self._persist_item(item)
-            self._verified_pickups[order_id] = item.sku
+            if missing:
+                self._short_pickups[order_id] = item.sku
+                note = (
+                    f"Short pick at {pickup_node}: requested {qty}x {item.sku}, "
+                    f"took {taken}, missing {missing}; not verified"
+                )
+            else:
+                self._verified_pickups[order_id] = item.sku
+                note = f"Barcode {item.barcode} verified at {pickup_node}"
             mov = StockMovement(
                 movement_id=self._next_mov_id(),
                 timestamp=round(timestamp, 3),
                 sku=item.sku,
                 movement_type="VERIFY_PICK",
-                delta=delta,
+                delta=-taken,
                 quantity_after=item.quantity,
                 robot_id=robot_id,
                 order_id=order_id,
                 location_node=pickup_node,
                 barcode_scanned=item.barcode,
-                verified=True,
-                note=f"Barcode {item.barcode} verified at {pickup_node}",
+                verified=missing == 0,
+                note=note,
             )
             self._record_movement(mov)
             return mov
@@ -435,6 +451,9 @@ class InventoryManager:
         """Confirm package delivery barcode scan (idempotent per order)."""
         with self._lock:
             if order_id in self._verified_deliveries:
+                return None
+            # A short pick is not verified, so its delivery cannot be verified either.
+            if order_id in self._short_pickups:
                 return None
             resolved_sku = sku or self._verified_pickups.get(order_id)
             item = self.items.get(resolved_sku.upper()) if resolved_sku else self.find_by_node(dropoff_node)
@@ -463,7 +482,11 @@ class InventoryManager:
             return {
                 "pickup_verified": order_id in self._verified_pickups,
                 "delivery_verified": order_id in self._verified_deliveries,
-                "sku": self._verified_pickups.get(order_id) or self._verified_deliveries.get(order_id),
+                "sku": (
+                    self._verified_pickups.get(order_id)
+                    or self._short_pickups.get(order_id)
+                    or self._verified_deliveries.get(order_id)
+                ),
             }
 
     def low_stock_alerts(self) -> list[dict[str, Any]]:
@@ -498,6 +521,7 @@ class InventoryManager:
     def reset_tracking(self, available_nodes: set[str] | None = None) -> None:
         with self._lock:
             self._verified_pickups.clear()
+            self._short_pickups.clear()
             self._verified_deliveries.clear()
             self.movements.clear()
             self._mov_seq = 0
