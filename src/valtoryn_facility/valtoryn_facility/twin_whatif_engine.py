@@ -6,7 +6,9 @@ without duplicating simulation, SQLite storage, or 3D visualization layers.
 from __future__ import annotations
 
 import copy
+import math
 import threading
+from bisect import bisect_right
 from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any
@@ -27,17 +29,26 @@ class ReplayController:
 
     Always stamps returned frames ``data_origin='replayed'`` and ``is_live=False``
     so replay can never be mistaken for live robot telemetry.
+
+    A step covers ``STEP_SECONDS`` of recorded time at 1x, multiplied by the playback
+    speed, and lands on the frame whose ``sim_time`` is the latest at or before that
+    position, so unequally spaced frames are played by their own timestamps.
     """
+
+    #: Recorded seconds one step covers at 1x playback.
+    STEP_SECONDS = 1.0
 
     def __init__(self, frames: list[dict[str, Any]], *, min_speed: float = 0.25, max_speed: float = 16.0) -> None:
         self._frames: list[dict[str, Any]] = sorted(
             (copy.deepcopy(f) for f in frames),
             key=lambda item: float(item.get("sim_time", 0.0)),
         )
+        self._times: list[float] = [float(f.get("sim_time", 0.0)) for f in self._frames]
         self._min_speed = float(min_speed)
         self._max_speed = float(max_speed)
         self._state = ReplayPlaybackState.STOPPED
         self._index = 0
+        self._position = self._times[0] if self._times else 0.0
         self._speed = 1.0
 
     @property
@@ -54,6 +65,8 @@ class ReplayController:
 
     def set_speed(self, multiplier: float) -> float:
         num = float(multiplier)
+        if not math.isfinite(num):
+            raise ValueError("playback speed multiplier must be a finite number")
         if num <= 0.0:
             raise ValueError("playback speed multiplier must be > 0")
         self._speed = max(self._min_speed, min(self._max_speed, num))
@@ -79,6 +92,7 @@ class ReplayController:
     def stop(self) -> ReplayPlaybackState:
         self._state = ReplayPlaybackState.STOPPED
         self._index = 0
+        self._position = self._times[0] if self._times else 0.0
         return self._state
 
     def current_frame(self) -> dict[str, Any] | None:
@@ -102,18 +116,32 @@ class ReplayController:
                 best_dist = dist
                 best_idx = i
         self._index = best_idx
+        self._position = self._times[best_idx]
         return self.current_frame()
 
+    def _index_at(self, position: float) -> int:
+        """Index of the last frame recorded at or before ``position``."""
+        return max(0, bisect_right(self._times, position) - 1)
+
     def step(self) -> dict[str, Any] | None:
-        """Advance by one frame when ``PLAYING``; pause at the end of the timeline."""
+        """Advance the recorded position by one step at the current speed.
+
+        Returns the frame the step played. At the end of the recording the last frame
+        is shown and playback pauses; a step while not ``PLAYING`` changes nothing.
+        """
         if not self._frames:
             return None
         frame = self.current_frame()
         if self._state is ReplayPlaybackState.PLAYING:
-            if self._index < len(self._frames) - 1:
-                self._index += 1
-            else:
+            end = self._times[-1]
+            target = self._position + self.STEP_SECONDS * self._speed
+            if target >= end:
+                self._position = end
+                self._index = len(self._frames) - 1
                 self._state = ReplayPlaybackState.PAUSED
+            else:
+                self._position = target
+                self._index = self._index_at(target)
         return frame
 
     def status(self) -> dict[str, Any]:

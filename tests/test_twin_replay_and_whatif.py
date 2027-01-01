@@ -66,6 +66,64 @@ class ReplayControllerTests(unittest.TestCase):
         ctrl.stop()
         self.assertEqual(ctrl.status()["index"], 0)
 
+    def test_step_covers_recorded_time_at_1x_with_unequal_frame_times(self) -> None:
+        times = [0.0, 0.5, 0.7, 2.0, 5.0]
+        ctrl = ReplayController([{"sim_time": t} for t in times])
+        ctrl.set_speed(1.0)
+        ctrl.play()
+
+        played = ctrl.step()
+        assert played is not None
+        self.assertEqual(played["sim_time"], 0.0)
+        self.assertEqual(ctrl.status()["sim_time"], 0.7)  # position 1.0 s, latest frame at or before it
+        self.assertEqual(ctrl.status()["index"], 2)
+
+        ctrl.step()  # position 2.0 s
+        self.assertEqual(ctrl.status()["sim_time"], 2.0)
+        self.assertEqual(ctrl.status()["index"], 3)
+
+    def test_step_at_quarter_speed_covers_a_quarter_second(self) -> None:
+        times = [0.0, 0.5, 2.0, 2.2, 5.0]
+        ctrl = ReplayController([{"sim_time": t} for t in times])
+        ctrl.set_speed(0.25)
+        ctrl.play()
+
+        ctrl.step()  # position 0.25 s: still the first frame
+        self.assertEqual(ctrl.status()["sim_time"], 0.0)
+        self.assertEqual(ctrl.status()["index"], 0)
+        ctrl.step()  # position 0.5 s: the frame recorded at 0.5 s
+        self.assertEqual(ctrl.status()["sim_time"], 0.5)
+        self.assertEqual(ctrl.status()["index"], 1)
+
+    def test_step_at_16x_skips_frames_and_pauses_at_the_end(self) -> None:
+        times = [0.0, 1.0, 2.5, 10.0, 20.0, 30.0]
+        ctrl = ReplayController([{"sim_time": t} for t in times])
+        ctrl.set_speed(16.0)
+        ctrl.play()
+
+        played = ctrl.step()
+        assert played is not None
+        self.assertEqual(played["sim_time"], 0.0)
+        self.assertEqual(ctrl.status()["sim_time"], 10.0)  # 16 s in, frames at 1.0 and 2.5 skipped
+        self.assertEqual(ctrl.status()["state"], "PLAYING")
+
+        ctrl.step()  # another 16 s passes the end of the recording
+        self.assertEqual(ctrl.status()["sim_time"], 30.0)
+        self.assertEqual(ctrl.status()["index"], len(times) - 1)
+        self.assertEqual(ctrl.status()["state"], "PAUSED")
+
+        ctrl.step()  # a paused controller stays on the last frame
+        self.assertEqual(ctrl.status()["sim_time"], 30.0)
+        self.assertEqual(ctrl.status()["state"], "PAUSED")
+
+    def test_set_speed_refuses_a_non_finite_multiplier(self) -> None:
+        ctrl = ReplayController([{"sim_time": 0.0}, {"sim_time": 1.0}])
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(speed=bad):
+                with self.assertRaises(ValueError):
+                    ctrl.set_speed(bad)
+                self.assertEqual(ctrl.speed, 1.0)
+
     def test_integration_with_session_replay_store(self) -> None:
         store = SessionReplayStore(db_path=":memory:")
         try:
