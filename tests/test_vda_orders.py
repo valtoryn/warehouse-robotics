@@ -30,6 +30,58 @@ class GatewayOrderTests(unittest.TestCase):
         return [(o["order_id"], o["dropoff_node"]) for o in self.service.orders()]
 
 
+class SequenceIdTests(GatewayOrderTests):
+    def test_state_reports_the_sequence_ids_from_the_received_order(self) -> None:
+        order = self.order()
+        for node, sequence in zip(order["nodes"], (10, 12, 14)):
+            node["sequenceId"] = sequence
+        for edge, sequence in zip(order["edges"], (11, 13)):
+            edge["sequenceId"] = sequence
+        self.send(order)
+        self.service.dispatch({})
+        state = self.gateway.build_state_from_coordinator("amr_01")
+        self.assertEqual(
+            [n["sequenceId"] for n in state["nodeStates"]], [10, 12, 14]
+        )
+        self.assertEqual(
+            [e["sequenceId"] for e in state["edgeStates"]], [11, 13]
+        )
+        self.assertEqual(state["lastNodeSequenceId"], 10)
+
+    def test_the_last_sequence_id_stays_after_the_order_is_complete(self) -> None:
+        self.send(self.order())
+        self.service.dispatch({})
+        coordinator = self.service.coordinator
+        for index, node_id in enumerate(ROUTE[1:], start=1):
+            coordinator.advance_to("amr_01", node_id, t=float(index))
+            state = self.gateway.build_state_from_coordinator("amr_01")
+            self.assertEqual((state["lastNodeId"], state["lastNodeSequenceId"]), (node_id, 2 * index))
+        coordinator.complete_route("amr_01", t=3.0)
+        state = self.gateway.build_state_from_coordinator("amr_01")
+        self.assertEqual((state["lastNodeId"], state["lastNodeSequenceId"]), ("aisle_w_n", 4))
+
+    def test_an_order_without_a_sequence_id_is_not_queued(self) -> None:
+        self.gateway._order_schema = None  # the schema check is optional
+        order = self.order()
+        del order["nodes"][1]["sequenceId"]
+        self.send(order)
+        self.assertEqual(self.accepted(), [])
+        self.assertEqual(len(self.errors), 1)
+
+    def test_an_order_from_the_api_counts_the_last_node_too(self) -> None:
+        body = {
+            "order_id": "http-1", "task_type": "move", "robot_id": "amr_01",
+            "pickup_node": ROUTE[0], "dropoff_node": ROUTE[-1],
+            "required_capabilities": ["navigation.autonomous"],
+        }
+        self.service.submit_order(body, "key-1")
+        self.service.dispatch({})
+        self.service.coordinator.advance_to("amr_01", "west_n", t=1.0)
+        state = self.gateway.build_state_from_coordinator("amr_01")
+        self.assertEqual([n["sequenceId"] for n in state["nodeStates"]], [2, 4])
+        self.assertEqual((state["lastNodeId"], state["lastNodeSequenceId"]), ("west_n", 2))
+
+
 class ReleasedBaseTests(GatewayOrderTests):
     def test_a_fully_released_order_is_accepted(self) -> None:
         self.send(self.order())
