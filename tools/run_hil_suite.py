@@ -201,21 +201,12 @@ def _run_virtual_drive_tier() -> list[dict[str, str]]:
 
 
 def _run_ros_control_tier() -> list[dict[str, str]]:
-    if shutil.which("ros2") is None or not probe_runtime_dependencies().get("rclpy", False):
-        return [
-            _rec(
-                "ros_control",
-                "ros2_control_and_nav2_integration",
-                "skipped",
-                "ROS 2 (ros2 CLI / rclpy) is not installed in this environment; runs in CI ros-build-and-test job",
-            )
-        ]
     return [
         _rec(
             "ros_control",
             "ros2_control_and_nav2_integration",
             "skipped",
-            "Use tools/run_spike.py and colcon test inside sourced ROS 2 Jazzy workspace",
+            "not implemented in run_hil_suite.py; use tools/run_spike.py and colcon test inside a sourced ROS 2 Jazzy workspace",
         )
     ]
 
@@ -249,6 +240,9 @@ def _run_physical_hardware_tier(bus_spec: str | None, allow_hw: bool) -> list[di
     ]
 
 
+VALID_TIERS = ("offline", "virtual_drive", "ros_control", "physical_hardware")
+
+
 def run_hil_suite(
     tiers: list[str],
     *,
@@ -256,7 +250,14 @@ def run_hil_suite(
     bus_spec: str | None = None,
     allow_unvalidated_physical_bus: bool = False,
 ) -> dict[str, Any]:
-    selected = {"offline", "virtual_drive", "ros_control", "physical_hardware"} if "all" in tiers else set(tiers)
+    if not tiers:
+        raise ValueError(f"No HIL tiers specified. Allowed tiers: {', '.join(VALID_TIERS)}, all")
+    unknown = [t for t in tiers if t != "all" and t not in VALID_TIERS]
+    if unknown:
+        raise ValueError(
+            f"Unknown HIL tier(s): {', '.join(unknown)}. Allowed tiers: {', '.join(VALID_TIERS)}, all"
+        )
+    selected = set(VALID_TIERS) if "all" in tiers else set(tiers)
     checks: list[dict[str, str]] = []
     if "offline" in selected:
         checks.extend(_run_offline_tier(robot_path))
@@ -276,7 +277,7 @@ def run_hil_suite(
         "physical_hardware_validated": False,
         "tiers": sorted(selected),
         "counts": counts,
-        "all_executed_passed": counts["failed"] == 0,
+        "all_executed_passed": counts["passed"] > 0 and counts["failed"] == 0,
         "checks": checks,
     }
 
@@ -290,13 +291,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None, help="Optional path to write JSON report.")
     args = parser.parse_args(argv)
 
-    tiers = [t.strip() for t in args.tier.split(",") if t.strip()]
-    report = run_hil_suite(
-        tiers,
-        robot_path=Path(args.robot_config),
-        bus_spec=args.bus,
-        allow_unvalidated_physical_bus=args.allow_unvalidated_physical_bus,
-    )
+    raw_tiers = [t.strip() for t in args.tier.split(",")]
+    if not raw_tiers or any(not t for t in raw_tiers):
+        parser.error(f"empty tier name in --tier {args.tier!r}; allowed: {', '.join(VALID_TIERS)}, all")
+    try:
+        report = run_hil_suite(
+            raw_tiers,
+            robot_path=Path(args.robot_config),
+            bus_spec=args.bus,
+            allow_unvalidated_physical_bus=args.allow_unvalidated_physical_bus,
+        )
+    except ValueError as exc:
+        parser.error(str(exc))
     rendered = json.dumps(report, indent=2)
     if args.out:
         out_path = Path(args.out)

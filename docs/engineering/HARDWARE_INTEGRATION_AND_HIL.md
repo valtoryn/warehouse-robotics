@@ -96,7 +96,7 @@ python tools/run_hil_suite.py --tier all
 |---|---|---|---|
 | `offline` | Profile validation, capability discovery, HAL limits (speed/accel/battery), nested NaN sensor checks, E-stop interlock, controlled shutdown, bounded connection recovery, VDA 5050 E-stop reporting, deployment profile checks | None | Executes deterministically |
 | `virtual_drive` | Real TCP `DriveDaemonTcpDriver` against live in-process `DriveDaemon` on `VirtualCanBus` (ephemeral loopback port): enable, non-fabricated battery/E-stop, partial-zero watchdog preservation, virtual fault injection, disable | None | Executes deterministically |
-| `ros_control` | ROS 2 Jazzy `ros2_control` and Nav2 integration | ROS 2 Jazzy (`tools/run_spike.py`, `colcon test`) | Reported honestly as `skipped` |
+| `ros_control` | ROS 2 Jazzy `ros2_control` and Nav2 integration (not implemented in `run_hil_suite.py`) | ROS 2 Jazzy (`tools/run_spike.py`, `colcon test`) | Reported honestly as `skipped` (`not implemented`) |
 | `physical_hardware` | Real SocketCAN / CiA 402 bench conformance | Physical drive, real EDS, `python-can`, hardwired E-stop/STO | Reported honestly as `requires_physical_hardware` |
 
 ## 5. Hardware Requirements for Physical Bench Bring-Up
