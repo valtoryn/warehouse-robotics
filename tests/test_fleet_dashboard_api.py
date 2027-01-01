@@ -109,6 +109,14 @@ class DashboardApiTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    @unittest.skipUnless(shutil.which("node") and shutil.which("npm"), "Node.js/npm is not installed")
+    def test_frontend_node_tests_in_ci(self) -> None:
+        frontend = Path(__file__).resolve().parent.parent / "frontend"
+        result = subprocess.run(
+            [shutil.which("npm"), "test"], cwd=frontend, capture_output=True, text=True, timeout=120
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_dashboard_static_assets_load_when_auth_enabled(self) -> None:
         for path, marker in (
             ("/", "Valtoryn Fleet Control Room"),
