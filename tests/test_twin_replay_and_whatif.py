@@ -2,6 +2,7 @@
 """Tests for ReplayController, LayoutVersionStore, diff_layouts, and what-if comparison."""
 from __future__ import annotations
 
+import copy
 import unittest
 
 from valtoryn_facility.replay_sessions import SessionReplayStore
@@ -99,6 +100,52 @@ class LayoutVersionAndWhatIfTests(unittest.TestCase):
         self.assertEqual(d["nodes"]["added"], ["n3"])
         self.assertEqual(d["edges"]["added"], ["e2"])
         self.assertEqual(d["nodes"]["removed"], [])
+
+    def test_layout_diff_reports_moved_node_and_lane_changes(self) -> None:
+        before = _sample_layout()
+        after = _sample_layout()
+        after["nodes"][0]["pose"]["x"] = 9.0
+        before["edges"][0]["max_velocity"] = 1.2
+        after["edges"][0].update(max_velocity=0.8, bidirectional=False)
+        diff = diff_layouts(before, after)
+        self.assertEqual(diff["nodes"]["unchanged_count"], 1)
+        self.assertEqual(diff["nodes"]["changed"], [
+            {"id": "n1", "field": "pose", "old": {"x": 0.0, "y": 0.0}, "new": {"x": 9.0, "y": 0.0}},
+        ])
+        self.assertEqual(diff["edges"]["unchanged_count"], 0)
+        self.assertEqual(diff["edges"]["changed"], [
+            {"id": "e1", "field": "bidirectional", "old": True, "new": False},
+            {"id": "e1", "field": "max_velocity", "old": 1.2, "new": 0.8},
+        ])
+
+    def test_equal_layouts_ignore_element_order(self) -> None:
+        before = _sample_layout()
+        before["zones"] = [{"id": "z1", "zone_type": "blocked", "polygon": [[0, 0], [0, 1], [1, 1]]}]
+        before["assets"] = [{"id": "a1", "asset_type": "storage", "parent_node": "n2"}]
+        after = copy.deepcopy(before)
+        after["nodes"].reverse()
+        diff = diff_layouts(before, after)
+        for key in ("nodes", "edges", "zones", "assets"):
+            self.assertEqual(diff[key]["changed"], [])
+            self.assertEqual(diff[key]["unchanged_count"], len(after[key]))
+
+    def test_layout_diff_tracks_added_and_removed_fields(self) -> None:
+        old = {"assets": [{"id": "a", "type": "rack"}]}
+        new = {"assets": [{"id": "a", "height": 2}]}
+        self.assertEqual(diff_layouts(old, new)["assets"]["changed"], [
+            {"id": "a", "field": "height", "old": None, "new": 2},
+            {"id": "a", "field": "type", "old": "rack", "new": None},
+        ])
+
+    def test_layout_diff_nested_values_are_independent_of_input(self) -> None:
+        before = _sample_layout()
+        after = _sample_layout()
+        after["nodes"][0]["pose"]["x"] = 9.0
+        change = diff_layouts(before, after)["nodes"]["changed"][0]
+        change["old"]["x"] = -1.0
+        change["new"]["x"] = -1.0
+        self.assertEqual(before["nodes"][0]["pose"]["x"], 0.0)
+        self.assertEqual(after["nodes"][0]["pose"]["x"], 9.0)
 
     def test_compare_whatif_runs_computes_exact_deltas(self) -> None:
         base = WhatIfMetrics("baseline_4_robots", 42, 120.0, 40.0, 500.0, 900.0, 72.0, 300.0, 1, 8.0, 95.0)

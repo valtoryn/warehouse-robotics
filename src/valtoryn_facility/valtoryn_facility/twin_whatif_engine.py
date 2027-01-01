@@ -175,18 +175,42 @@ class LayoutVersionStore:
 
 
 def diff_layouts(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
-    """Compute structural differences (nodes, edges, zones, assets) between two layouts."""
-    def _ids(doc: dict[str, Any], key: str) -> set[str]:
-        return {str(item.get("id", "")) for item in doc.get(key, []) if isinstance(item, dict) and item.get("id")}
+    """Report changed top-level fields per shared id, including nested values such as pose.
+
+    Missing old or new fields are represented by None in the result.
+    """
+    def _by_id(doc: dict[str, Any], key: str) -> dict[str, dict[str, Any]]:
+        return {
+            str(item["id"]): item
+            for item in doc.get(key, [])
+            if isinstance(item, dict) and item.get("id")
+        }
 
     diff: dict[str, Any] = {}
+    missing = object()
     for key in ("nodes", "edges", "zones", "assets"):
-        a = _ids(before, key)
-        b = _ids(after, key)
+        a = _by_id(before, key)
+        b = _by_id(after, key)
+        changed = []
+        unchanged = 0
+        for item_id in sorted(a.keys() & b.keys()):
+            old, new = a[item_id], b[item_id]
+            if old == new:
+                unchanged += 1
+                continue
+            for field in sorted(old.keys() | new.keys()):
+                if old.get(field, missing) != new.get(field, missing):
+                    changed.append({
+                        "id": item_id,
+                        "field": field,
+                        "old": copy.deepcopy(old.get(field)),
+                        "new": copy.deepcopy(new.get(field)),
+                    })
         diff[key] = {
-            "added": sorted(b - a),
-            "removed": sorted(a - b),
-            "unchanged_count": len(a & b),
+            "added": sorted(b.keys() - a.keys()),
+            "removed": sorted(a.keys() - b.keys()),
+            "changed": changed,
+            "unchanged_count": unchanged,
         }
     return diff
 
