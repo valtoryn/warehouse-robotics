@@ -136,6 +136,13 @@ def _record(tmp: Path, e3: dict | None = None, **overrides) -> dict:
         "safety_case": "iso-3691-4-case-ref",
         "site_survey": "survey-2026-12",
         "logging_plan": "both logs JSONL per SITE_PILOT section 3",
+        "site_survey_checklist": {
+            "floor_condition": True,
+            "aisle_widths_measured": True,
+            "obstacles_mapped": True,
+            "charging_zones_verified": True,
+            "network_coverage_logged": True,
+        },
         "domain": {
             "floors": ["concrete", "epoxy"],
             "max_payload_kg": 50,
@@ -514,6 +521,60 @@ class SitePilotEvalExtendedTest(unittest.TestCase):
             self.assertIn(kpi, report["kpis"])
         self.assertEqual(report["envelope"]["status"], "in_envelope")
         self.assertEqual(report["flags"], [])
+
+    def test_unchecked_comparisons_are_reported(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            matrix = _write_resolved_matrix(t)
+
+            # E3 without min_aisle_width_m and a record without a checklist: the
+            # gate stays READY (exit 0) but must say what it did not check.
+            e3 = _e3_report()
+            del e3["domain"]["min_aisle_width_m"]
+            record = _record(t, e3=e3)
+            del record["site_survey_checklist"]
+            record["domain"]["min_aisle_width_m"] = 0.5
+            report, code, _ = spr.evaluate(record, as_of=FIXED_NOW, fault_matrix_path=matrix)
+            self.assertEqual(code, 0)
+            warnings = " | ".join(report["warnings"])
+            self.assertIn("aisle width not checked", warnings)
+            self.assertIn("site survey checklist not checked", warnings)
+
+            # A width that is not a number cannot be compared either.
+            record["domain"]["min_aisle_width_m"] = "0.5 m"
+            report, code, _ = spr.evaluate(record, as_of=FIXED_NOW, fault_matrix_path=matrix)
+            self.assertEqual(code, 0)
+            warnings = " | ".join(report["warnings"])
+            self.assertIn("aisle width not checked", warnings)
+            self.assertIn("not a finite number: '0.5 m'", warnings)
+            self.assertNotIn("has no min_aisle_width_m", warnings)
+
+            # A checklist that is present but not a mapping must block, not warn.
+            record["site_survey_checklist"] = "complete"
+            report, code, _ = spr.evaluate(record, as_of=FIXED_NOW, fault_matrix_path=matrix)
+            self.assertNotEqual(code, 0)
+            self.assertIn("not a mapping", " ".join(str(c) for c in report["checks"]))
+
+        # A negative downtime_s must refuse the E4 claim, not give availability 1.0.
+        site = [
+            {"task_id": f"t{i}", "source": "site", "duration_s": 100.0, "success": True, "downtime_s": -50.0}
+            for i in range(3)
+        ]
+        sim = [
+            {"task_id": f"t{i}", "source": "sim", "duration_s": 100.0, "success": True}
+            for i in range(3)
+        ]
+        report = spe.evaluate(site, sim, evidence="E4", safety_case="SC-001", e3_report=_e3_report())
+        self.assertFalse(report["claim_allowed"], "negative downtime_s was accepted")
+        self.assertTrue(any("downtime_s" in b for b in report["claim_blockers"]))
+
+        # Availability is reported with the number of records that carried downtime_s.
+        site_ok = [
+            {"task_id": f"t{i}", "source": "site", "duration_s": 100.0, "success": True, "downtime_s": 5.0}
+            for i in range(3)
+        ] + [{"task_id": "t9", "source": "site", "duration_s": 100.0, "success": True}]
+        report = spe.evaluate(site_ok, sim, evidence="E4", safety_case="SC-001", e3_report=_e3_report())
+        self.assertEqual(report["summary_kpis"]["site"]["availability_records"], 3)
 
 
 if __name__ == "__main__":

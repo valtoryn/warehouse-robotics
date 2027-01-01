@@ -143,6 +143,7 @@ def _summary_kpis(records: list[dict]) -> dict[str, float | None]:
         "throughput_missions_per_hr": round(throughput, 6) if throughput is not None else None,
         "cycle_time_s": round(cycle_time, 6) if cycle_time is not None else None,
         "availability": round(availability, 6) if availability is not None else None,
+        "availability_records": len(downtime_records),
     }
 
 
@@ -387,7 +388,7 @@ def check_claim(
                 problems.append(
                     f"{slot} log record {r['task_id']!r} has non-finite field(s): {', '.join(bad)}"
                 )
-            for key in ("payload_kg", "speed_mps"):
+            for key in ("payload_kg", "speed_mps", "downtime_s"):
                 if key in r and (isinstance(r[key], bool) or not isinstance(r[key], (int, float)) or r[key] < 0):
                     problems.append(f"{slot} log record {r['task_id']!r} has invalid {key}")
             if "floor" in r and (not isinstance(r["floor"], str) or not r["floor"].strip()):
