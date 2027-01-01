@@ -134,11 +134,16 @@ def prepare_time_series(
     clip_outliers_iqr: float | None = None,
     data_origin: str = "simulated",
     non_negative: bool = True,
+    finished_only: bool = False,
 ) -> PreparedSeries:
     """Validate, bucket, enforce ``as_of`` cutoff, and flag gaps/outliers.
 
     Points with ``timestamp > as_of`` are excluded so future information never
     leaks into training or evaluation windows.
+
+    The bucket that contains ``as_of`` is still filling up. With
+    ``finished_only`` it is left out, and the series runs to the bucket before
+    it, so that buckets without a point after the last one count as missing.
     """
     if not math.isfinite(bucket_seconds) or bucket_seconds <= 0.0:
         raise ValueError("bucket_seconds must be positive and finite")
@@ -147,6 +152,7 @@ def prepare_time_series(
     if fill_missing not in ("none", "zero", "carry_forward"):
         raise ValueError(f"unsupported fill_missing mode: {fill_missing!r}")
 
+    current_idx = int(math.floor(as_of / bucket_seconds))
     buckets: dict[int, float] = {}
     invalid_dropped = 0
     for ts_raw, val_raw in raw_points:
@@ -159,6 +165,8 @@ def prepare_time_series(
             # Strict anti-leakage cutoff: never consume observations after as_of.
             continue
         idx = int(math.floor(ts / bucket_seconds))
+        if finished_only and idx == current_idx:
+            continue
         buckets[idx] = buckets.get(idx, 0.0) + val
 
     if not buckets:
@@ -177,7 +185,7 @@ def prepare_time_series(
         )
 
     start_idx = min(buckets)
-    end_idx = max(buckets)
+    end_idx = current_idx - 1 if finished_only else max(buckets)
     missing_count = 0
     imputed_count = 0
     ordered: list[ObservationPoint] = []

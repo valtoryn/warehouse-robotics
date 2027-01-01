@@ -244,7 +244,10 @@ def generate_forecast(
     created_at: float | None = None,
     non_negative: bool = True,
 ) -> dict[str, Any]:
-    """Produce a multi-step forecast with CI bounds, evaluation, and explainability."""
+    """Produce a multi-step forecast with CI bounds, evaluation, and explainability.
+
+    The first step is the time step that contains ``created_at``.
+    """
     horizons = config["horizons"]
     if horizon not in horizons:
         raise ValueError(f"unknown horizon {horizon!r}; expected one of {sorted(horizons)}")
@@ -259,7 +262,7 @@ def generate_forecast(
 
     values = series.values
     ts_created = series.as_of if created_at is None else float(created_at)
-    last_ts = series.points[-1].bucket_ts if series.points else ts_created
+    first_ts = math.floor(ts_created / bucket_s) * bucket_s
     trend_dir, slope = detect_trend(values)
     seasonality = detect_seasonality(values, period)
 
@@ -314,7 +317,7 @@ def generate_forecast(
         forecast_points.append(
             {
                 "step": idx,
-                "bucket_ts": round(last_ts + idx * bucket_s, 3),
+                "bucket_ts": round(first_ts + (idx - 1) * bucket_s, 3),
                 "predicted": round(pred, 4),
                 "lower": round(lower, 4),
                 "upper": round(upper, 4),

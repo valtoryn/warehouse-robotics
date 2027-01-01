@@ -1,8 +1,9 @@
 """Facade service uniting predictive forecasting, planning, anomalies, recommendations, and multi-warehouse comparisons."""
 from __future__ import annotations
 
+import math
 import threading
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from .predictive_forecasting import MODEL_VERSION, generate_forecast
 from .predictive_pipeline import (
@@ -102,6 +103,7 @@ class PredictiveIntelligenceManager:
                     fill_missing="zero",
                     clip_outliers_iqr=iqr_mult,
                     data_origin="simulated",
+                    finished_only=True,
                 )
                 fc = generate_forecast(series, horizon, self.config, created_at=ts_now)
                 if include_features:
@@ -111,6 +113,27 @@ class PredictiveIntelligenceManager:
                 self._last_forecasts[(metric, horizon)] = fc
                 results[metric] = fc
         return results
+
+    def _current_forecasts(self, horizon: str, metrics: Sequence[str], now: float) -> dict[str, dict[str, Any]]:
+        """Return the saved forecasts, with a new one where none was made in this time step.
+
+        A forecast uses finished time steps only, so it holds until the step
+        ends. The steps are compared for equality, because the time can also
+        go back when the simulation is reset.
+        """
+        bucket_s = float(self.config["horizons"][horizon]["bucket_seconds"])
+        step = math.floor(now / bucket_s)
+        with self._lock:
+            current = {
+                m: fc
+                for m in metrics
+                if (fc := self._last_forecasts.get((m, horizon))) is not None
+                and math.floor(fc["created_at"] / bucket_s) == step
+            }
+            outdated = [m for m in metrics if m not in current]
+            if outdated:
+                current.update(self.run_forecasts(horizon=horizon, metrics=outdated, now=now))
+        return {m: current[m] for m in metrics}
 
     def _fleet_context(self, now: float) -> dict[str, Any]:
         coord = self.service.coordinator
@@ -197,9 +220,9 @@ class PredictiveIntelligenceManager:
         now: float | None = None,
     ) -> dict[str, Any]:
         ts_now = self._now(now)
-        fc = self._last_forecasts.get(("task_volume", horizon))
-        if fc is None:
-            fc = self.run_forecasts(horizon=horizon, metrics=["task_volume"], now=ts_now)["task_volume"]
+        if horizon not in self.config["horizons"]:
+            raise ValueError(f"unknown horizon {horizon!r}; expected {sorted(self.config['horizons'])}")
+        fc = self._current_forecasts(horizon, ["task_volume"], ts_now)["task_volume"]
         ctx = self._fleet_context(ts_now)
         return estimate_fleet_capacity(
             fc,
@@ -357,14 +380,7 @@ class PredictiveIntelligenceManager:
         ts_now = self._now(now)
         if horizon not in self.config["horizons"]:
             raise ValueError(f"unknown horizon {horizon!r}")
-        forecasts = {
-            m: self._last_forecasts.get((m, horizon))
-            for m in FORECAST_METRICS
-        }
-        missing_fc = [m for m, val in forecasts.items() if val is None]
-        if missing_fc:
-            ran = self.run_forecasts(horizon=horizon, metrics=missing_fc, now=ts_now)
-            forecasts.update(ran)
+        forecasts = self._current_forecasts(horizon, FORECAST_METRICS, ts_now)
         ctx = self._fleet_context(ts_now)
         cap = self.capacity_plan(horizon=horizon, now=ts_now)
         bns = self.bottlenecks(severity=severity, horizon=horizon, now=ts_now)
@@ -387,7 +403,7 @@ class PredictiveIntelligenceManager:
             "horizon": horizon,
             "generated_at": ts_now,
             "sla_at_risk_count": ctx["sla_at_risk_count"],
-            "forecasts": {k: v for k, v in forecasts.items() if v is not None},
+            "forecasts": forecasts,
             "capacity": cap,
             "bottlenecks": bns,
             "anomalies": anoms,

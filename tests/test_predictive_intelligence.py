@@ -123,6 +123,88 @@ class PredictivePipelineAndForecastTests(unittest.TestCase):
         self.assertTrue(any("Insufficient history" in lim for lim in fc["explainability"]["limitations"]))
 
 
+class ForecastTimeStepTests(unittest.TestCase):
+    """Ten tasks in each of 12 hours, seen at different times by a manager with its own clock."""
+
+    HOUR = 3600.0
+
+    def setUp(self) -> None:
+        self.now = 12 * self.HOUR
+        fac = load_facility(FACILITY_PATH)
+        svc = OrderService(fac, FleetCoordinator(fac, build_fleet()), clock=lambda: self.now)
+        self.mgr = ensure_predictive_manager(svc)
+        self.addCleanup(self.mgr.store.close)
+        for hour in range(12):
+            self._record_hour(hour)
+
+    def _record_hour(self, hour: int) -> None:
+        for i in range(10):
+            self.mgr.record_observation("task_volume", hour * self.HOUR + i * 360.0, 1.0)
+
+    def _forecast(self, now: float) -> dict:
+        return self.mgr.run_forecasts(horizon="daily", metrics=["task_volume"], now=now)["task_volume"]
+
+    def test_unfinished_hour_does_not_lower_the_forecast(self) -> None:
+        self.mgr.record_observation("task_volume", 12 * self.HOUR + 30.0, 1.0)
+        fc = self._forecast(12 * self.HOUR + 60.0)
+        self.assertEqual(fc["summary"]["total_expected"], 240.0)
+        self.assertEqual(fc["data_quality"]["sample_count"], 12)
+
+    def test_constant_orders_give_the_same_forecast_at_every_minute(self) -> None:
+        expected = self._forecast(12 * self.HOUR)["points"]
+        self.assertEqual([p["predicted"] for p in expected], [10.0] * 24)
+        self.assertEqual([p["bucket_ts"] for p in expected], [(12 + i) * self.HOUR for i in range(24)])
+        for minute in range(60):
+            now = 12 * self.HOUR + minute * 60.0
+            if minute % 6 == 0:
+                self.mgr.record_observation("task_volume", now, 1.0)
+            with self.subTest(minute=minute):
+                self.assertEqual(self._forecast(now)["points"], expected)
+
+    def test_hours_without_orders_count_up_to_now(self) -> None:
+        now = 84 * self.HOUR + 60.0  # the last order is three days old
+        fc = self._forecast(now)
+        self.assertEqual(fc["data_quality"]["sample_count"], 84)
+        self.assertEqual(fc["data_quality"]["missing_count"], 72)
+        self.assertEqual(fc["summary"]["total_expected"], 0.0)
+        self.assertEqual(fc["points"][0]["bucket_ts"], 84 * self.HOUR)
+
+    def test_only_the_unfinished_hour_has_orders(self) -> None:
+        self.mgr.record_observation("incoming_orders", 12 * self.HOUR + 30.0, 5.0)
+        fc = self.mgr.run_forecasts(horizon="daily", metrics=["incoming_orders"], now=12 * self.HOUR + 60.0)["incoming_orders"]
+        self.assertEqual(fc["data_quality"]["sample_count"], 0)
+        self.assertTrue(fc["insufficient_data"])
+        self.assertEqual(fc["points"][0]["bucket_ts"], 12 * self.HOUR)
+
+    def test_overview_and_capacity_plan_use_a_new_forecast_in_another_hour(self) -> None:
+        def task_forecast_id() -> str:
+            return self.mgr.overview()["forecasts"]["task_volume"]["forecast_id"]
+
+        first = task_forecast_id()
+        busy_plan = self.mgr.capacity_plan()
+        self.now += self.HOUR - 1.0
+        self.assertEqual(task_forecast_id(), first)
+
+        self.now = 84 * self.HOUR
+        idle_plan = self.mgr.capacity_plan()
+        self.assertGreater(busy_plan["forecast_total_tasks"], 0.0)
+        self.assertEqual(idle_plan["forecast_total_tasks"], 0.0)
+        later = self.mgr.overview()["forecasts"]
+        self.assertNotEqual(later["task_volume"]["forecast_id"], first)
+        self.assertEqual({fc["created_at"] for fc in later.values()}, {self.now})
+
+        self.now = 12 * self.HOUR  # a reset can set the time back
+        self.assertEqual(self.mgr.overview()["forecasts"]["task_volume"]["created_at"], self.now)
+        self.assertEqual(self.mgr.capacity_plan()["forecast_total_tasks"], busy_plan["forecast_total_tasks"])
+
+    def test_anomaly_check_still_sees_the_unfinished_step(self) -> None:
+        for i in range(8):
+            self.mgr.record_observation("task_queue_size", i * 600.0, 10.0 + (0.2 if i % 2 == 0 else -0.2))
+        self.mgr.record_observation("task_queue_size", 8 * 600.0 + 5.0, 100.0)
+        found = self.mgr.detect_anomalies(now=8 * 600.0 + 10.0)
+        self.assertIn("task_queue_size", {a["metric"] for a in found})
+
+
 class PlanningBottleneckAnomalyRecommendationTests(unittest.TestCase):
     def setUp(self) -> None:
         self.cfg = load_predictive_config()
