@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import shutil
 import sys
 import threading
 import time
@@ -243,6 +242,14 @@ def _run_physical_hardware_tier(bus_spec: str | None, allow_hw: bool) -> list[di
 VALID_TIERS = ("offline", "virtual_drive", "ros_control", "physical_hardware")
 
 
+def select_tiers(names: list[str]) -> set[str]:
+    allowed = (*VALID_TIERS, "all")
+    unknown = [name for name in names if name not in allowed]
+    if unknown or not names:
+        raise ValueError(f"unknown or empty tier {unknown}; allowed: {', '.join(allowed)}")
+    return set(VALID_TIERS) if "all" in names else set(names)
+
+
 def run_hil_suite(
     tiers: list[str],
     *,
@@ -250,14 +257,7 @@ def run_hil_suite(
     bus_spec: str | None = None,
     allow_unvalidated_physical_bus: bool = False,
 ) -> dict[str, Any]:
-    if not tiers:
-        raise ValueError(f"No HIL tiers specified. Allowed tiers: {', '.join(VALID_TIERS)}, all")
-    unknown = [t for t in tiers if t != "all" and t not in VALID_TIERS]
-    if unknown:
-        raise ValueError(
-            f"Unknown HIL tier(s): {', '.join(unknown)}. Allowed tiers: {', '.join(VALID_TIERS)}, all"
-        )
-    selected = set(VALID_TIERS) if "all" in tiers else set(tiers)
+    selected = select_tiers(tiers)
     checks: list[dict[str, str]] = []
     if "offline" in selected:
         checks.extend(_run_offline_tier(robot_path))
@@ -291,18 +291,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", default=None, help="Optional path to write JSON report.")
     args = parser.parse_args(argv)
 
-    raw_tiers = [t.strip() for t in args.tier.split(",")]
-    if not raw_tiers or any(not t for t in raw_tiers):
-        parser.error(f"empty tier name in --tier {args.tier!r}; allowed: {', '.join(VALID_TIERS)}, all")
+    tiers = [t.strip() for t in args.tier.split(",")]
     try:
-        report = run_hil_suite(
-            raw_tiers,
-            robot_path=Path(args.robot_config),
-            bus_spec=args.bus,
-            allow_unvalidated_physical_bus=args.allow_unvalidated_physical_bus,
-        )
+        select_tiers(tiers)
     except ValueError as exc:
         parser.error(str(exc))
+    report = run_hil_suite(
+        tiers,
+        robot_path=Path(args.robot_config),
+        bus_spec=args.bus,
+        allow_unvalidated_physical_bus=args.allow_unvalidated_physical_bus,
+    )
     rendered = json.dumps(report, indent=2)
     if args.out:
         out_path = Path(args.out)
