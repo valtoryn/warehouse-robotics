@@ -4,6 +4,7 @@ detection, incident correlation / RCA, and PredictiveAlertManager integration.""
 from __future__ import annotations
 
 import math
+import random
 import unittest
 
 from valtoryn_facility.incident_rca import (
@@ -73,6 +74,76 @@ class AnomalyAndRcaTests(unittest.TestCase):
         self.assertTrue(res["data_sufficient"])
         self.assertEqual(len(res["anomalies"]), 1)
         self.assertEqual(res["anomalies"][0]["direction"], "high")
+
+    def test_anomaly_short_lists_and_original_index(self) -> None:
+        # One outlier in 5..10 values: a mean/std z-score cannot reach the
+        # old 2.5 limit below 8 samples, so with the default limit every
+        # length must still flag only the outlier.
+        base = [10.0, 10.2, 9.8, 10.1, 9.9, 10.0, 10.2, 9.8, 10.1]
+        for n in range(5, 11):
+            with self.subTest(n=n):
+                res = detect_statistical_anomalies(
+                    base[: n - 1] + [100.0], metric_name="latency_ms"
+                )
+                self.assertTrue(res["data_sufficient"])
+                self.assertEqual([a["index"] for a in res["anomalies"]], [n - 1])
+                self.assertEqual(res["anomalies"][0]["direction"], "high")
+
+        # The issue's example, plus no-outlier, equal, and jitter cases.
+        res = detect_statistical_anomalies([1.0, 1.0, 1.0, 1.0, 1000.0], metric_name="m")
+        self.assertEqual([a["index"] for a in res["anomalies"]], [4])
+        self.assertEqual(
+            detect_statistical_anomalies(
+                [10.0, 10.2, 9.8, 10.1, 9.9, 10.0], metric_name="m"
+            )["anomalies"],
+            [],
+        )
+        self.assertEqual(
+            detect_statistical_anomalies([7.0] * 6, metric_name="m")["anomalies"], []
+        )
+        self.assertEqual(
+            detect_statistical_anomalies(
+                [10.0, 10.0, 10.0, 10.0, 10.1], metric_name="m"
+            )["anomalies"],
+            [],
+        )
+
+        # Non-finite values are skipped without shifting reported indices.
+        res = detect_statistical_anomalies(
+            [math.nan, 1.0, 1.0, math.inf, 1.0, 1.0, 1000.0], metric_name="m"
+        )
+        self.assertEqual(res["sample_count"], 5)
+        self.assertEqual([a["index"] for a in res["anomalies"]], [6])
+
+    def test_anomaly_mad_zero_scale_and_false_alarm_rate(self) -> None:
+        # MAD = 0 must not depend on the unit, and two equal spikes in a
+        # short list must not hide each other.
+        res = detect_statistical_anomalies([0.001] * 9 + [0.01], metric_name="m")
+        self.assertEqual([a["index"] for a in res["anomalies"]], [9])
+        res = detect_statistical_anomalies([1.0, 1.0, 1.0, 100.0, 100.0], metric_name="m")
+        self.assertEqual([a["index"] for a in res["anomalies"]], [3, 4])
+
+        # Finite values near the float limit must not overflow the median.
+        res = detect_statistical_anomalies([1e308] * 6, metric_name="m")
+        self.assertEqual(res["median"], 1e308)
+        self.assertEqual(res["mad"], 0.0)
+        self.assertEqual(res["anomalies"], [])
+
+        # Seeded false-alarm count on outlier-free normal data at the
+        # default limit: at the old 2.5 limit roughly a third of these
+        # lists were flagged; the default must stay in low single digits.
+        for n in (8, 20):
+            rng = random.Random(20270102)
+            trials = 2000
+            flagged = sum(
+                bool(
+                    detect_statistical_anomalies(
+                        [rng.gauss(100.0, 5.0) for _ in range(n)], metric_name="m"
+                    )["anomalies"]
+                )
+                for _ in range(trials)
+            )
+            self.assertLess(flagged / trials, 0.05, f"n={n}: {flagged}/{trials} flagged")
 
     def test_incident_correlation_never_claims_certain_root_cause(self) -> None:
         events = [
