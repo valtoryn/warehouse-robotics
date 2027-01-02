@@ -194,6 +194,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print(f"Audited {len(records)} installed Python package(s).")
+    license_failed = False
     if disallowed:
         print("Disallowed or unknown licenses detected:", file=sys.stderr)
         for r in disallowed:
@@ -201,14 +202,16 @@ def main(argv: list[str] | None = None) -> int:
                 f"  - {r['name']}=={r['version']} ({r['license']})",
                 file=sys.stderr,
             )
-        return 1
+        license_failed = True
+    else:
+        print("Dependency license audit passed.")
 
+    vuln_rc = 0
     if args.vulns:
-        rc = run_pip_audit(args.requirements)
-        if rc != 0:
-            return rc
+        vuln_rc = run_pip_audit(args.requirements)
 
-    print("Dependency license audit passed.")
+    if license_failed or vuln_rc != 0:
+        return 1
     return 0
 
 

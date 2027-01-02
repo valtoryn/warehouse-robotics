@@ -66,6 +66,32 @@ class AuditDepsTests(unittest.TestCase):
                 rc_bad = audit_deps.main([])
             self.assertEqual(rc_bad, 1)
 
+    def test_main_reports_both_license_and_vuln_failures(self):
+        bad = [
+            {"name": "pkg-bad", "version": "0.1.0", "license": "UNKNOWN", "allowed": "false"},
+        ]
+
+        def fake_pip_audit(_requirements_path):
+            print("vuln: CVE-FAKE-1")
+            return 2
+
+        with mock.patch.object(audit_deps, "collect_licenses", return_value=bad), mock.patch.object(
+            audit_deps, "run_pip_audit", side_effect=fake_pip_audit
+        ) as run_audit:
+            from io import StringIO
+            import contextlib
+
+            stdout = StringIO()
+            stderr = StringIO()
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                rc = audit_deps.main(["--vulns", "--requirements", "requirements.txt"])
+
+        self.assertEqual(rc, 1)
+        run_audit.assert_called_once()
+        self.assertIn("Disallowed or unknown licenses detected:", stderr.getvalue())
+        self.assertIn("pkg-bad==0.1.0 (UNKNOWN)", stderr.getvalue())
+        self.assertIn("vuln: CVE-FAKE-1", stdout.getvalue())
+
 
 class BuildPackagesTests(unittest.TestCase):
     def test_verify_wheel_requires_metadata_wheel_and_python_files(self):
