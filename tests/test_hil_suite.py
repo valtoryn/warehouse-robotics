@@ -2,7 +2,9 @@
 """Tests for tiered HIL suite, hardware profile validation, and launch mode selection."""
 from __future__ import annotations
 
+import contextlib
 import copy
+import io
 import json
 import tempfile
 import unittest
@@ -80,6 +82,31 @@ class HilSuiteAndProfileTests(unittest.TestCase):
         self.assertEqual(verdict_from_gate_message(0, False), Verdict.DENY)
         self.assertEqual(verdict_from_gate_message(2, True), Verdict.DENY)
         self.assertEqual(verdict_from_gate_message(99, True), Verdict.DENY)
+
+    def run_cli(self, tier: str) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = run_hil_suite.main(["--tier", tier])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_hil_suite_refuses_unknown_and_empty_tiers(self) -> None:
+        for tier in ("typo", "offline,typo", "all,typo", "", "offline,"):
+            with self.subTest(tier=tier):
+                code, out, err = self.run_cli(tier)
+                self.assertEqual(code, 2)
+                self.assertEqual(out, "")
+                self.assertIn("offline, virtual_drive, ros_control, physical_hardware, all", err)
+
+    def test_hil_suite_without_an_executed_check_is_no_pass(self) -> None:
+        code, out, _ = self.run_cli("ros_control")
+        self.assertEqual(code, 1)
+        report = json.loads(out)
+        self.assertFalse(report["all_executed_passed"])
+        self.assertEqual(report["counts"]["passed"], 0)
+        self.assertIn("not implemented", report["checks"][0]["detail"])
 
 
 if __name__ == "__main__":
