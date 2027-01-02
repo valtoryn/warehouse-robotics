@@ -59,6 +59,10 @@ class ScenarioMixin(_Host):
                 self.service.coordinator = fresh_coord
                 self.service._keys.clear()
                 self.service._order_seq = 0
+                # The new fleet reuses order and robot IDs; lazily rebuild its
+                # operational and predictive managers instead of reusing old data.
+                self.service._ops_manager = None
+                self.service._predictive_manager = None
 
                 self.global_estop = False
                 self.estop_reason = ""

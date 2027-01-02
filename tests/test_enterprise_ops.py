@@ -189,6 +189,102 @@ class OpsApiIntegrationTests(unittest.TestCase):
         except urllib.error.HTTPError as err:
             return err.code, json.loads(err.read().decode("utf-8"))
 
+    def _assert_new_fleet_data(self, path: str, body: dict) -> None:
+        # Generate forecast history in both warehouses before creating orders.
+        self.svc.twin.platform.registry.register_warehouse(
+            warehouse_id="site_west",
+            name="West Warehouse",
+            facility_path=ROOT / "facilities" / "warehouse_ref.yaml",
+            robot_count=2,
+        )
+        for wid in ("site_primary", "site_west"):
+            st, forecasts = self._req(
+                "POST", "/api/v1/v2/predictive/forecasts/run", "op-tok",
+                {"warehouse_id": wid, "metrics": ["task_volume"]},
+            )
+            self.assertEqual(st, 200)
+            self.assertEqual(forecasts["count"], 1)
+
+        def submit(key, t):
+            st, result = self._req(
+                "POST", "/api/v1/orders", "wms-tok",
+                {"idempotency_key": key, "task_type": "transport",
+                 "required_capabilities": ["navigation.autonomous"],
+                 "pickup_node": self.nodes[0], "dropoff_node": self.nodes[-1],
+                 "priority": 3, "time": t},
+            )
+            self.assertEqual(st, 201)
+            return result["order"]
+
+        self.assertEqual(submit("old", 0.0)["order_id"], "ord-0001")
+        retired_id = submit("retired", 0.0)["order_id"]
+        st, sla = self._req("GET", "/api/v1/v2/ops/sla", "op-tok")
+        self.assertEqual(st, 200)
+        self.assertEqual(len(sla["records"]), 2)
+        rid = sorted(self.svc.coordinator.robots)[0]
+        self.svc.coordinator.mark_robot_unavailable(rid, "COMMS_LOSS", 10.0)
+        st, _ = self._req(
+            "POST", "/api/v1/v2/ops/incidents/evaluate", "op-tok", {"time": 120.0}
+        )
+        self.assertEqual(st, 200)
+        st, overview = self._req("GET", "/api/v1/v2/ops/overview", "op-tok")
+        self.assertEqual(st, 200)
+        self.assertGreater(overview["incidents"]["total_filtered"], 0)
+        self.assertGreater(overview["fleet"]["total_downtime_s"], 0)
+        st, notifications = self._req("GET", "/api/v1/v2/ops/notifications", "op-tok")
+        self.assertEqual(st, 200)
+        self.assertTrue(notifications["notifications"])
+
+        if path == "snapshot":
+            st, saved = self._req("POST", "/api/v1/v2/snapshots", "op-tok", {"name": "Test"})
+            self.assertEqual(st, 201)
+            path = f"/api/v1/v2/snapshots/{saved['snapshot']['snapshot_id']}/restore"
+        st, response = self._req("POST", path, "op-tok", body)
+        self.assertEqual(st, 200, response)
+
+        with self.subTest(data="forecasts"):
+            for endpoint in ("forecasts", "evaluations"):
+                st, stored = self._req("GET", f"/api/v1/v2/predictive/{endpoint}", "op-tok")
+                self.assertEqual(st, 200)
+                self.assertEqual(stored["count"], 0)
+                st, secondary = self._req(
+                    "GET", f"/api/v1/v2/predictive/{endpoint}?warehouse_id=site_west", "op-tok"
+                )
+                self.assertEqual(st, 200)
+                self.assertEqual(secondary["count"], 1)
+
+        with self.subTest(data="incidents and downtime"):
+            st, overview = self._req("GET", "/api/v1/v2/ops/overview", "op-tok")
+            self.assertEqual(st, 200)
+            self.assertEqual(overview["incidents"]["total_filtered"], 0)
+            self.assertEqual(overview["fleet"]["total_downtime_s"], 0)
+            st, notifications = self._req("GET", "/api/v1/v2/ops/notifications", "op-tok")
+            self.assertEqual(st, 200)
+            self.assertEqual(notifications["notifications"], [])
+
+        with self.subTest(data="SLA records"):
+            self.assertEqual(submit("new", 1000.0)["order_id"], "ord-0001")
+            st, sla = self._req("GET", "/api/v1/v2/ops/sla", "op-tok")
+            self.assertEqual(st, 200)
+            records = {record["order_id"]: record for record in sla["records"]}
+            new = records["ord-0001"]
+            target = sla["policies"][new["priority"]]
+            self.assertEqual(new["created_at"], 1000.0)
+            self.assertEqual(new["completion_deadline_s"], 1000.0 + target["completion_target_s"])
+            self.assertNotIn(retired_id, records)
+
+    def test_sim_reset_clears_fleet_data(self) -> None:
+        self._assert_new_fleet_data("/api/v1/v2/sim/reset", {"robot_count": 3})
+
+    def test_predefined_scenario_clears_fleet_data(self) -> None:
+        self._assert_new_fleet_data("/api/v1/v2/scenarios/run", {"scenario_id": "normal"})
+
+    def test_custom_scenario_clears_fleet_data(self) -> None:
+        self._assert_new_fleet_data("/api/v1/v2/builder/run", {"name": "New Shift", "robot_count": 3})
+
+    def test_snapshot_restore_clears_fleet_data(self) -> None:
+        self._assert_new_fleet_data("snapshot", {})
+
     def test_ops_endpoints_rbac_and_strict_query_validation(self) -> None:
         # Strict query-param validation rejects bad enums/numbers/booleans with 400.
         st, _ = self._req("GET", "/api/v1/v2/ops/incidents?severity=BOGUS", "op-tok")
