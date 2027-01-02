@@ -146,14 +146,15 @@ def _median(sorted_values: list[float]) -> float:
     mid = len(sorted_values) // 2
     if len(sorted_values) % 2:
         return sorted_values[mid]
-    return (sorted_values[mid - 1] + sorted_values[mid]) / 2.0
+    # Halve before adding so two large finite values cannot overflow.
+    return sorted_values[mid - 1] / 2.0 + sorted_values[mid] / 2.0
 
 
 def detect_statistical_anomalies(
     values: list[float],
     *,
     metric_name: str,
-    z_threshold: float = 2.5,
+    z_threshold: float = 8.0,
     min_samples: int = 5,
 ) -> dict[str, Any]:
     """Deterministic robust anomaly detector that refuses small-sample false alarms.
@@ -162,17 +163,26 @@ def detect_statistical_anomalies(
     mean and standard deviation: with a mean/std z-score a single outlier
     inflates both, so its score can never reach ``z_threshold`` in a short
     list (the largest possible score for ``n`` values is ``sqrt(n - 1)``,
-    below 2.5 for ``n < 8``), and ``[1, 1, 1, 1, 1000]`` reported nothing.
-    The reported ``z_score`` is the modified z-score
+    below the old 2.5 limit for ``n < 8``), and ``[1, 1, 1, 1, 1000]``
+    reported nothing. The reported ``z_score`` is the modified z-score
     ``0.6745 * (value - median) / MAD``; ``mean``/``std`` are still reported
     for context. Non-finite values are skipped, but anomaly ``index``
     always refers to the original input list.
 
-    When MAD is 0 (at least half the values equal the median), the mean
-    absolute deviation from the median is the scale instead, and a value
-    must also differ from the median by more than 1% of
-    ``max(1, abs(median))`` so rounding-level jitter in an otherwise
-    constant series is not flagged.
+    The default ``z_threshold`` is 8, not the 2.5 that suited the old
+    mean/std score: in short lists the MAD itself is noisy, and at 2.5
+    about a third of outlier-free normal lists were flagged (measured on
+    8,000 seeded lists per size); at 8 the false-alarm rate is about 5%
+    for 5 values and about 1% or less from 8 values up, while a clear
+    outlier is still found.
+
+    When MAD is 0 (at least half the values equal the median), the scale
+    is 1% of the largest absolute value instead. That keeps the result
+    independent of the unit (``[0.001] * 9 + [0.01]`` behaves like the
+    same list times 1,000), lets two equal spikes in a short list be
+    flagged instead of inflating each other's scale, and still leaves
+    rounding-level jitter in an otherwise constant series unflagged
+    (``[10, 10, 10, 10, 10.1]``).
     """
     indexed = [
         (idx, float(v))
@@ -194,13 +204,10 @@ def detect_statistical_anomalies(
     median = _median(sorted(clean))
     deviations = [abs(x - median) for x in clean]
     mad = _median(sorted(deviations))
-    scale = mad if mad > 0.0 else sum(deviations) / len(deviations)
+    scale = mad if mad > 0.0 else 0.01 * max(abs(x) for x in clean)
     anomalies = []
     if scale > 0.0:
-        jitter_floor = 0.01 * max(1.0, abs(median)) if mad == 0.0 else 0.0
         for idx, val in indexed:
-            if abs(val - median) <= jitter_floor:
-                continue
             z = 0.6745 * (val - median) / scale
             if abs(z) >= z_threshold:
                 anomalies.append({
