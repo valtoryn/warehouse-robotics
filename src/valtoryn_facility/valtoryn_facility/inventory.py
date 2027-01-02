@@ -176,7 +176,15 @@ class InventoryManager:
                 )
             )
         self.movements.reverse()
-        self._mov_seq = len(self.movements)
+        row = self._conn.execute(
+            """
+            SELECT MAX(CAST(SUBSTR(movement_id, 5) AS INTEGER))
+            FROM inventory_movements
+            WHERE movement_id GLOB 'MOV-[0-9]*'
+              AND SUBSTR(movement_id, 5) NOT GLOB '*[^0-9]*'
+            """
+        ).fetchone()
+        self._mov_seq = int(row[0] or 0)
 
     def _persist_item(self, item: InventoryItem) -> None:
         if self._conn is None:
@@ -197,13 +205,10 @@ class InventoryManager:
         self._conn.commit()
 
     def _record_movement(self, mov: StockMovement) -> None:
-        self.movements.append(mov)
-        if len(self.movements) > 500:
-            self.movements = self.movements[-500:]
         if self._conn is not None:
             self._conn.execute(
                 """
-                INSERT OR REPLACE INTO inventory_movements
+                INSERT INTO inventory_movements
                 (movement_id, timestamp, sku, movement_type, delta, quantity_after,
                  robot_id, order_id, location_node, barcode_scanned, verified, note)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -215,6 +220,9 @@ class InventoryManager:
                 ),
             )
             self._conn.commit()
+        self.movements.append(mov)
+        if len(self.movements) > 500:
+            self.movements = self.movements[-500:]
 
     def _next_mov_id(self) -> str:
         self._mov_seq += 1
