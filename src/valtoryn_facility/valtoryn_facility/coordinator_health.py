@@ -198,20 +198,51 @@ class HealthMixin(_Host):
         return job
 
     def start_robot_maintenance(self, robot_id: str, t: float = 0.0) -> dict[str, Any]:
-        """Place ``robot_id`` into maintenance so new tasks exclude it."""
+        """Place ``robot_id`` into maintenance so new tasks exclude it.
+
+        The record and the pause are made together (#475), so a maintenance started through the
+        health API stops the robot exactly as one started from the 3D view's panel does. A robot
+        that enters the bay holding an order stops in place with its reservations.
+        """
         if robot_id not in self.robots:
             raise KeyError(f"unknown robot {robot_id!r}")
         now = self._touch_time(t)
         res = self.health_engine.start_maintenance(robot_id, now)
+        # Remember a pause that was already there (an operator pause, an e-stop) so completing
+        # the maintenance leaves it in place instead of resuming the robot.
+        if robot_id in self.paused:
+            self._paused_by_maintenance.discard(robot_id)
+        else:
+            self._paused_by_maintenance.add(robot_id)
+        self.pause_robot(robot_id, now, reason="maintenance")
+        self.robots[robot_id].available = False
         self._log(now, f"maintenance started for {robot_id}")
         return res
 
     def complete_robot_maintenance(self, robot_id: str, t: float = 0.0) -> dict[str, Any]:
-        """Finish maintenance for ``robot_id`` (active telemetry still governs scoring)."""
+        """Finish maintenance for ``robot_id`` (active telemetry still governs scoring).
+
+        Completing from either page resumes the robot only when the pause was the maintenance
+        bay's own; a pause that was there before it, or an e-stop that arrived during it, stays
+        (#475). A robot that still holds an order stays unavailable until the order is done.
+        """
         if robot_id not in self.robots:
             raise KeyError(f"unknown robot {robot_id!r}")
         now = self._touch_time(t)
         res = self.health_engine.complete_maintenance(robot_id, now)
+        if robot_id in self._paused_by_maintenance:
+            self._paused_by_maintenance.discard(robot_id)
+            self.resume_robot(robot_id, now, reason="maintenance complete")
+        idle = (
+            self.active_order(robot_id) is None
+            and robot_id not in self.charge_tasks
+            and robot_id not in self.yield_tasks
+            and robot_id not in self.paused
+            and robot_id not in self.offline
+            and robot_id not in self.holds
+        )
+        if idle:
+            self.robots[robot_id].available = True
         self._log(now, f"maintenance completed for {robot_id}")
         return res
 

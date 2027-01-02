@@ -321,6 +321,15 @@ class FleetHealthEngine:
             table.pop(robot_id, None)  # type: ignore[attr-defined]
         self._in_maintenance.discard(robot_id)
         self._scheduled = [job for job in self._scheduled if job["robot_id"] != robot_id]
+        if self.maintenance_manager is not None:
+            # The shared record forgets the robot too, or a robot that left the fleet stays in a
+            # bay neither page can see and keeps its scheduled work (#475).
+            self.maintenance_manager.remove_robot(robot_id)
+            self.maintenance_manager.scheduled = [
+                job
+                for job in self.maintenance_manager.scheduled
+                if job["robot_id"] != robot_id
+            ]
 
     def robot_status(self, robot_id: str) -> HealthStatus:
         a = self.assessments.get(robot_id)
@@ -331,11 +340,22 @@ class FleetHealthEngine:
             return self.maintenance_manager.is_in_maintenance(robot_id)
         return robot_id in self._in_maintenance
 
+    @staticmethod
+    def _bound_scheduled(jobs: list[dict[str, Any]]) -> None:
+        """Keep the scheduled list at ``_MAX_SCHEDULED_JOBS``, dropping a completed job first."""
+        if len(jobs) > _MAX_SCHEDULED_JOBS:
+            done = next((i for i, j in enumerate(jobs) if j["status"] == "COMPLETED"), 0)
+            del jobs[done]
+
     def schedule_maintenance(
         self, robot_id: str, task_type: str, note: str, timestamp: float
     ) -> dict[str, Any]:
         if self.maintenance_manager is not None:
-            return self.maintenance_manager.schedule_service(robot_id, task_type, note, timestamp)
+            job = self.maintenance_manager.schedule_service(robot_id, task_type, note, timestamp)
+            # The bound on scheduled jobs is the engine's, and the shared record keeps the same
+            # one (#475).
+            self._bound_scheduled(self.maintenance_manager.scheduled)
+            return job
         self._seq += 1
         job = {
             "job_id": f"MNT-{self._seq:04d}",
@@ -346,9 +366,7 @@ class FleetHealthEngine:
             "created_at": round(timestamp, 2),
         }
         self._scheduled.append(job)
-        if len(self._scheduled) > _MAX_SCHEDULED_JOBS:
-            done = next((i for i, j in enumerate(self._scheduled) if j["status"] == "COMPLETED"), 0)
-            del self._scheduled[done]
+        self._bound_scheduled(self._scheduled)
         self._history.appendleft({
             "event_id": job["job_id"],
             "robot_id": robot_id,
@@ -492,9 +510,25 @@ class FleetHealthEngine:
                 rid: [r.to_dict() for r in recs]
                 for rid, recs in sorted(self.recommendations.items())
             },
-            "scheduled": list(self._scheduled),
-            "history": list(self._history),
-            "in_maintenance": sorted(self._in_maintenance),
+            "scheduled": (
+                list(self.maintenance_manager.scheduled)
+                if self.maintenance_manager is not None
+                else list(self._scheduled)
+            ),
+            "history": (
+                list(self.maintenance_manager.history)
+                if self.maintenance_manager is not None
+                else list(self._history)
+            ),
+            "in_maintenance": sorted(
+                [
+                    robot_id
+                    for robot_id, profile in self.maintenance_manager.profiles.items()
+                    if profile.in_maintenance
+                ]
+                if self.maintenance_manager is not None
+                else self._in_maintenance
+            ),
             "held_signals": {rid: dict(v) for rid, v in sorted(self._held_signals.items())},
             "seq": self._seq,
         }
@@ -541,3 +575,11 @@ class FleetHealthEngine:
             for rid, signals in (data.get("held_signals") or {}).items()
         }
         self._seq = int(data.get("seq", 0))
+        if self.maintenance_manager is not None:
+            # A restored fleet keeps its scheduled work, its bays, its history and its job counter
+            # in the one record both pages read (#475).
+            self.maintenance_manager.scheduled = list(self._scheduled)
+            self.maintenance_manager.history = deque(list(self._history), maxlen=120)
+            self.maintenance_manager._seq = max(self._seq, self.maintenance_manager._seq)
+            for robot_id in self._in_maintenance:
+                self.maintenance_manager.ensure_robot(robot_id).in_maintenance = True

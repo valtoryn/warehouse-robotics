@@ -64,7 +64,6 @@ class ScenarioMixin(_Host):
                 self.estop_reason = ""
                 self.robot_estops.clear()
                 self._paused_before_estop.clear()
-                self._paused_before_maintenance.clear()
                 self._synced_blocks = {"edges": {}, "nodes": {}}
                 self.obstacles.clear()
                 self._trails.clear()

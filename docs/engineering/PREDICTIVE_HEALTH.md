@@ -80,7 +80,7 @@ Building on `health_engine.py` and `fault_detector.py`, two additional modules c
 
 ## 7. Known limitations
 
-- `POST /api/v1/health/maintenance` only keeps new work away from the robot; it does not stop it. `POST /api/v1/v2/maintenance/{robot_id}/start`, used by the 3D fleet view, pauses the robot and keeps its own record. The two states are not linked yet.
+- `POST /api/v1/health/maintenance` and the 3D fleet view's maintenance panel share one record and one effect: starting a maintenance stops the robot and keeps new work away from it, and completing it resumes the robot unless a pause or an e-stop was there before it. The record lives on the coordinator, so a server without the simulator answers the same way.
 - No live ROS 2 `/diagnostics` subscriber or Gazebo thermal/battery sensor stream was executed on this Windows host (ROS 2 Jazzy and Gazebo Harmonic are not installed).
 - Statistical anomaly detection is deterministic and threshold/slope-based; ML detectors are supported only through the `AnomalyDetector` protocol extension point and are not trained or bundled.
 - The synthetic benchmark separates fault and nominal samples cleanly and therefore reports `0.0` FPR/FNR; noisy real-world sensor streams require field calibration and empirical evaluation before operational use.

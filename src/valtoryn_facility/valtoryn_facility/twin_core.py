@@ -76,9 +76,6 @@ class TwinEngineBase:
         # Robots that were already paused (operator pause, VDA startPause, maintenance) when an
         # e-stop took hold of them: clearing the e-stop must not resume those.
         self._paused_before_estop: set[str] = set()
-        # Robots that were already paused (operator pause, VDA startPause) before entering
-        # maintenance: completing maintenance must keep that pause in place.
-        self._paused_before_maintenance: set[str] = set()
         # Dynamic blocks this engine wrote to the coordinator, with any pre-existing entry it
         # shadowed, so syncing obstacles never wipes blocks that came from elsewhere.
         self._synced_blocks: dict[str, dict[str, str | None]] = {"edges": {}, "nodes": {}}
@@ -89,7 +86,6 @@ class TwinEngineBase:
         self.assistant = WarehouseAssistant(self)
         self.snapshots = SnapshotManager()
         self.coordination = FleetCoordinationEngine(service.facility)
-        self.maintenance = MaintenanceManager()
         self.oms = OrderManagementSystem()
         self.builder = ScenarioBuilderStore()
         self.platform = TwinPlatformHub(self)
@@ -144,6 +140,15 @@ class TwinEngineBase:
     @property
     def facility(self):
         return self.service.facility
+
+    @property
+    def maintenance(self) -> MaintenanceManager:
+        """The coordinator's record, not a second one (#475).
+
+        Read at use: a simulator reset, a snapshot restore or a scenario switch replaces the
+        coordinator and with it the manager, so both pages must follow the new one.
+        """
+        return self.service.coordinator.maintenance
 
     def now(self) -> float:
         return float(self.service._clock())

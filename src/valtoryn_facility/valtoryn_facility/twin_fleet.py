@@ -115,7 +115,7 @@ class FleetMixin(_Host):
                 coord.yield_tasks.pop(target, None)
                 coord.offline.discard(target)
                 self._paused_before_estop.discard(target)
-                self._paused_before_maintenance.discard(target)
+                coord._paused_by_maintenance.discard(target)
                 self.maintenance.remove_robot(target)
                 coord.health_engine.forget_robot(target)
                 coord.charging_scheduler.release_robot(target, self.now())

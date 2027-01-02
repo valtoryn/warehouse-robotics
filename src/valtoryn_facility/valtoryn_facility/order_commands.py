@@ -586,9 +586,9 @@ class OrderCommandsMixin(OrderViewsMixin):
                     note = self._string(body, "note", required=False)
                     res = self.coordinator.schedule_robot_maintenance(robot_id, task_type, note, t)
                 elif action == "start":
-                    res = self.coordinator.start_robot_maintenance(robot_id, t)
+                    res = self._maintenance_through_the_twin("start", robot_id, t)
                 elif action == "complete":
-                    res = self.coordinator.complete_robot_maintenance(robot_id, t)
+                    res = self._maintenance_through_the_twin("complete", robot_id, t)
                 else:
                     raise ApiError(400, "INVALID_REQUEST", "'action' must be 'schedule', 'start', or 'complete'")
             except ValueError as exc:

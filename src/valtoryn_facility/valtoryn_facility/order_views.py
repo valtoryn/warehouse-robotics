@@ -20,6 +20,35 @@ else:  # at run time the mixin has no base: the class it is mixed into supplies 
 class OrderViewsMixin(_Host):
     """How the service shows its robots and the fleet, mixed into ``OrderService``."""
 
+    def _maintenance_through_the_twin(self, action: str, robot_id: str, t: float) -> dict[str, Any]:
+        """Start or complete a maintenance the way the 3D view's panel does when a twin is serving.
+
+        The e-stop state is the twin's, so only its path can keep a stop that arrived during the
+        maintenance in place (#475). A server without the simulator has no twin and uses the
+        coordinator, which owns the record and the pause.
+        """
+        twin = getattr(self, "twin", None)
+        if twin is not None:
+            if action == "start":
+                result = twin.start_robot_maintenance(robot_id)
+            else:
+                result = twin.complete_robot_maintenance(robot_id)
+        elif action == "start":
+            result = self.coordinator.start_robot_maintenance(robot_id, t)
+        else:
+            result = self.coordinator.complete_robot_maintenance(robot_id, t)
+        if isinstance(result, dict) and "event" not in result:
+            # The v1 reply carried the maintenance event beside the state, and its clients read
+            # `result.event`; the shared record keeps the same events (#475).
+            history = self.coordinator.maintenance.history
+            result = {
+                "robot_id": robot_id,
+                "in_maintenance": bool(result.get("in_maintenance")),
+                "event": history[0] if history else None,
+                "profile": result,
+            }
+        return result
+
     def _robot_pose_view(self, robot: RobotState) -> tuple[dict[str, float], float]:
         """Return (pose_dict, edge_progress) using simulator interpolation when active."""
         if self._sim_controller is not None:

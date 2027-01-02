@@ -24,6 +24,7 @@ from .coordinator_models import (
 from .battery_energy import BatteryConfig, BatteryMonitor, EnergyEstimate
 from .charging_scheduler import ChargingScheduler, ChargingSchedulerConfig
 from .health_engine import FleetHealthEngine, HealthPolicyConfig
+from .maintenance import MaintenanceManager
 from .health_scoring import HealthStatus
 from .occupancy import StallDetector
 from .reassignment_scoring import ReassignmentWeights
@@ -93,7 +94,16 @@ class FleetCoordinatorBase:
         self._reassignment_wall_us: list[float] = []
         self._cleanup_latencies_us: list[float] = []
         self.traffic_manager = TrafficManager(facility, policy=traffic_policy)
-        self.health_engine = FleetHealthEngine(policy=health_policy)
+        # One maintenance record for the whole fleet (#475): the health engine and the digital
+        # twin both read and write this manager, so a maintenance started on either page is the
+        # same maintenance on the other.
+        self.maintenance = MaintenanceManager()
+        self.health_engine = FleetHealthEngine(
+            policy=health_policy, maintenance_manager=self.maintenance
+        )
+        # Robots whose pause is the maintenance bay's own: completing maintenance resumes those,
+        # and a pause that was there before the bay stays in place (#475).
+        self._paused_by_maintenance: set[str] = set()
         if battery_config is None:
             safe_low = max(0.0, min(1.0, float(charge_threshold)))
             safe_resume = max(safe_low, min(1.0, float(charge_resume)))

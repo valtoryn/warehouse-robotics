@@ -282,7 +282,7 @@ class V2RoutesMixin(_Host):
     def post_v2_maintenance_schedule(self, match, body, query) -> tuple[int, dict[str, Any]]:
         rid = self._maintenance_robot_id(body)
         try:
-            job = self.service.twin.maintenance.schedule_service(
+            job = self.service.twin.service.coordinator.schedule_robot_maintenance(
                 rid,
                 str(body.get("task_type") or "preventive_inspection"),
                 str(body.get("note") or ""),
