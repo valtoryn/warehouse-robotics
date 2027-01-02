@@ -14,6 +14,7 @@ Tests real functionality (never stubbed pass-throughs):
 from __future__ import annotations
 
 import json
+import sqlite3
 import tempfile
 import threading
 import unittest
@@ -168,6 +169,109 @@ class TestInventoryManager(unittest.TestCase):
             self.assertEqual(inv2.items[low_sku].quantity, before_qty + 15)
             self.assertGreaterEqual(len(inv2.recent_movements()), 3)
             inv2.close()
+
+    def test_movements_survive_restart_past_the_loaded_window(self) -> None:
+        # More movements than the 200 loaded on restart: new IDs must
+        # continue past the highest stored ID instead of reusing one and
+        # overwriting its row.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "inv.db"
+            inv = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            sku = sorted(inv.items)[0]
+            for i in range(301):
+                inv.replenish(sku, 1, timestamp=float(i))
+            inv.close()
+
+            inv2 = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            for i in range(50):
+                inv2.replenish(sku, 1, timestamp=1000.0 + i)
+            inv2.close()
+
+            conn = sqlite3.connect(db)
+            try:
+                count, distinct_ids = conn.execute(
+                    "SELECT COUNT(*), COUNT(DISTINCT movement_id) "
+                    "FROM inventory_movements"
+                ).fetchone()
+                highest = conn.execute(
+                    "SELECT MAX(CAST(SUBSTR(movement_id, 5) AS INTEGER)) "
+                    "FROM inventory_movements"
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(count, 351)
+            self.assertEqual(distinct_ids, 351)
+            self.assertEqual(highest, 351)
+
+    def test_pickup_after_reset_that_retains_stored_movements(self) -> None:
+        # reset_tracking() without nodes clears the in-memory list but keeps
+        # the stored rows, so the next movement must not reuse MOV-00001:
+        # the plain INSERT would fail after the stock was already deducted.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "inv.db"
+            inv = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            first = inv.record_pickup_verification(
+                order_id="ord-reset-1",
+                robot_id="amr_01",
+                pickup_node="pick_1",
+                sku="SKU-102",
+                quantity=1,
+                timestamp=1.0,
+            )
+            self.assertIsNotNone(first)
+            quantity_after_first = inv.items["SKU-102"].quantity
+
+            inv.reset_tracking()
+            second = inv.record_pickup_verification(
+                order_id="ord-reset-2",
+                robot_id="amr_01",
+                pickup_node="pick_1",
+                sku="SKU-102",
+                quantity=1,
+                timestamp=2.0,
+            )
+            self.assertIsNotNone(second)
+            self.assertNotEqual(second.movement_id, first.movement_id)
+            self.assertEqual(inv.items["SKU-102"].quantity, quantity_after_first - 1)
+            inv.close()
+
+            conn = sqlite3.connect(db)
+            try:
+                stored_ids = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT movement_id FROM inventory_movements ORDER BY movement_id"
+                    )
+                ]
+            finally:
+                conn.close()
+            self.assertEqual(stored_ids, [first.movement_id, second.movement_id])
+
+    def test_two_managers_sharing_a_database_do_not_reuse_movement_ids(self) -> None:
+        # Both managers load the same highest stored ID; whichever records
+        # second must continue past the other's movement, not collide.
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "inv.db"
+            first_manager = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            second_manager = InventoryManager(available_nodes={"pick_1"}, db_path=db)
+            sku = sorted(first_manager.items)[0]
+
+            first = first_manager.replenish(sku, 1, timestamp=1.0)["movement"]
+            second = second_manager.replenish(sku, 1, timestamp=2.0)["movement"]
+            third = first_manager.replenish(sku, 1, timestamp=3.0)["movement"]
+            first_manager.close()
+            second_manager.close()
+
+            movement_ids = [first["movement_id"], second["movement_id"], third["movement_id"]]
+            self.assertEqual(len(set(movement_ids)), 3)
+            conn = sqlite3.connect(db)
+            try:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM inventory_movements"
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(count, 3)
 
 
 class TestTwinEngineAndScenarios(unittest.TestCase):

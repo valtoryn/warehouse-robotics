@@ -176,7 +176,22 @@ class InventoryManager:
                 )
             )
         self.movements.reverse()
-        self._mov_seq = len(self.movements)
+        # Continue from the highest stored ID, not the number of rows loaded
+        # above (capped at 200): reusing an ID would overwrite that movement.
+        self._mov_seq = self._stored_mov_seq()
+
+    def _stored_mov_seq(self) -> int:
+        """Highest numeric movement ID in the database (0 when none stored).
+
+        Compare the numeric suffix so MOV-100000 sorts after MOV-99999.
+        """
+        if self._conn is None:
+            return 0
+        row = self._conn.execute(
+            "SELECT MAX(CAST(SUBSTR(movement_id, 5) AS INTEGER)) "
+            "FROM inventory_movements WHERE movement_id LIKE 'MOV-%'"
+        ).fetchone()
+        return int(row[0]) if row and row[0] is not None else 0
 
     def _persist_item(self, item: InventoryItem) -> None:
         if self._conn is None:
@@ -197,26 +212,46 @@ class InventoryManager:
         self._conn.commit()
 
     def _record_movement(self, mov: StockMovement) -> None:
+        if self._conn is not None:
+            while True:
+                # A savepoint confines a failed insert to this movement, so
+                # retrying with a fresh ID cannot roll back a caller's
+                # surrounding transaction.
+                self._conn.execute("SAVEPOINT record_movement")
+                try:
+                    self._conn.execute(
+                        """
+                        INSERT INTO inventory_movements
+                        (movement_id, timestamp, sku, movement_type, delta, quantity_after,
+                         robot_id, order_id, location_node, barcode_scanned, verified, note)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            mov.movement_id, mov.timestamp, mov.sku, mov.movement_type,
+                            mov.delta, mov.quantity_after, mov.robot_id, mov.order_id,
+                            mov.location_node, mov.barcode_scanned, int(mov.verified), mov.note,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    self._conn.execute("ROLLBACK TO record_movement")
+                    self._conn.execute("RELEASE record_movement")
+                    # Another manager stored this ID after it was allocated
+                    # here. Take the next unused ID instead of losing the
+                    # movement after the stock change has been persisted;
+                    # callers hold this same object, so they see the new ID.
+                    mov.movement_id = self._next_mov_id()
+                    continue
+                self._conn.execute("RELEASE record_movement")
+                self._conn.commit()
+                break
         self.movements.append(mov)
         if len(self.movements) > 500:
             self.movements = self.movements[-500:]
-        if self._conn is not None:
-            self._conn.execute(
-                """
-                INSERT OR REPLACE INTO inventory_movements
-                (movement_id, timestamp, sku, movement_type, delta, quantity_after,
-                 robot_id, order_id, location_node, barcode_scanned, verified, note)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    mov.movement_id, mov.timestamp, mov.sku, mov.movement_type,
-                    mov.delta, mov.quantity_after, mov.robot_id, mov.order_id,
-                    mov.location_node, mov.barcode_scanned, int(mov.verified), mov.note,
-                ),
-            )
-            self._conn.commit()
 
     def _next_mov_id(self) -> str:
+        # Re-check the stored history: a reset that retains it, or another
+        # manager sharing the database, may have moved past this sequence.
+        self._mov_seq = max(self._mov_seq, self._stored_mov_seq())
         self._mov_seq += 1
         return f"MOV-{self._mov_seq:05d}"
 
@@ -500,8 +535,10 @@ class InventoryManager:
             self._verified_pickups.clear()
             self._verified_deliveries.clear()
             self.movements.clear()
-            self._mov_seq = 0
             if available_nodes:
+                # The stored history is deleted below (or never persisted),
+                # so movement IDs may start again from the beginning.
+                self._mov_seq = 0
                 self.items = {i.sku: i for i in default_catalog_for_nodes(available_nodes)}
                 if self._conn is not None:
                     self._conn.execute("DELETE FROM inventory_items")
@@ -509,3 +546,9 @@ class InventoryManager:
                     self._conn.commit()
                     for item in self.items.values():
                         self._persist_item(item)
+            elif self._conn is not None:
+                # Stored movements survive this reset, so the sequence must
+                # stay past every stored ID instead of reusing MOV-00001.
+                self._mov_seq = max(self._mov_seq, self._stored_mov_seq())
+            else:
+                self._mov_seq = 0
